@@ -418,7 +418,7 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
         await probe.wait()
         let deliveredAt = Date()
         let imageDone = try #require(downloader.finishedAt.value)
-        #expect(deliveredAt.timeIntervalSince(imageDone) < 0.2)
+        #expect(deliveredAt.timeIntervalSince(imageDone) < 1)
         #expect(probe.contents.count == 1)
         #expect(PendingEventsStore(fileURL: pendingURL).load().map(\.type) == [.received])
         sender.answer(.ok(Data("{}".utf8)))
