@@ -10,8 +10,8 @@ Xcode: File > Add Package Dependencies > add this repository (or a local package
 
 On **both** targets, Signing & Capabilities:
 
-- **Push Notifications** (app target; the extension does not need it).
-- **App Groups**, with the **same** group on both, for example `group.com.apptorai.push.example`.
+- **Push Notifications** on the app target only.
+- **App Groups** on both targets, with the **same** group, for example `group.com.apptorai.push.example`.
 
 Tell Apptor the group in the app with `ApptorOptions(appGroup:)`, and in the extension with the Info.plist key **`ApptorAppGroup`** (or pass `appGroup:` to `ApptorNotificationService.didReceive`). The group also serves as the keychain access group of the installation id.
 
@@ -113,16 +113,19 @@ Declared in the SDK's `PrivacyInfo.xcprivacy`: a device identifier (installation
 
 ## Create the Xcode project
 
-No project is checked in. Create it once with Xcode 16 (this folder's sources are already written):
+No project is checked in. The Swift sources in this folder are already written; the project only has to point at them. These steps were written without Xcode at hand and may need small adjustments (menu wording differs a little between Xcode 16 point releases).
 
-1. File > New > Project > iOS > **App**. Product Name `ApptorExample`, Interface **SwiftUI**, Language **Swift**, Organization Identifier `com.apptorai.push`, Bundle Identifier shown as `com.apptorai.push.ApptorExample`. Save inside `Example/` (so you get `Example/ApptorExample.xcodeproj`). Do not create a Git repository.
-2. Select the project > Signing & Capabilities of target `ApptorExample` > set **Bundle Identifier** to `com.apptorai.push.example`, choose the Apptor team. Set iOS Deployment Target to 15.0.
-3. File > New > Target > iOS > **Notification Service Extension**. Product Name `ApptorExampleNotificationService`, Language Swift, Embed in Application `ApptorExample`. Activate the scheme if asked. Set its Bundle Identifier to `com.apptorai.push.example.notificationservice` and deployment target 15.0.
-4. File > Add Package Dependencies > **Add Local...** > select the repository root (the folder with `Package.swift`) > Add Package. In "Add to Target": `ApptorPush` for `ApptorExample`, `ApptorPushExtension` for `ApptorExampleNotificationService`.
-5. Delete the generated `ApptorExampleApp.swift`, `ContentView.swift` (Move to Trash) and the extension's generated `NotificationService.swift`.
-6. Right-click the `ApptorExample` group > Add Files to "ApptorExample"... > select `ApptorExample/App.swift`, `AppDelegate.swift`, `ContentView.swift`, `SecondProvider.swift` (uncheck Copy items, target `ApptorExample` only). Do the same for `ApptorExampleNotificationService/NotificationService.swift` with target `ApptorExampleNotificationService` only. (If Xcode's generated folder already holds same-named files on disk, overwrite them with these.)
-7. Target `ApptorExample` > Signing & Capabilities > **+ Capability** > **Push Notifications**; **+ Capability** > **App Groups** > **+** > `group.com.apptorai.push.example`.
-8. Target `ApptorExampleNotificationService` > Signing & Capabilities > **+ Capability** > **App Groups** > tick the same `group.com.apptorai.push.example`.
-9. Target `ApptorExampleNotificationService` > Info tab > add key `ApptorAppGroup` (String) = `group.com.apptorai.push.example`.
-10. Select the shared scheme `ApptorExample` > Product > Scheme > Manage Schemes > tick **Shared** (so CI can build it). Build (Cmd-B) for an iPhone simulator, then run on a real iPhone for push.
-11. Commit `Example/ApptorExample.xcodeproj`; CI then builds it automatically.
+The project must end up at `Example/ApptorExample.xcodeproj` (CI builds only if that path exists), with the sources staying in `Example/ApptorExample/` and `Example/ApptorExampleNotificationService/`.
+
+1. Create the project in a scratch folder, not in `Example/`. File > New > Project > iOS > **App**. Product Name `ApptorExample`, Interface **SwiftUI**, Language **Swift**, Organization Identifier `com.apptorai.push`. Save to a scratch folder such as `~/Desktop/scratch`, no Git repository. Close the project.
+2. In Finder move `~/Desktop/scratch/ApptorExample/ApptorExample.xcodeproj` to `Example/ApptorExample.xcodeproj` in this repository. Leave the scratch source folder behind. Open the moved project.
+3. In the project navigator the generated `ApptorExample` group now points at a folder that does not exist (red). Select it > Delete > **Remove References** (not Move to Trash).
+4. Drag the existing `Example/ApptorExample/` folder from Finder into the navigator. Xcode 16 adds a folder dragged in as a synchronized folder; tick target `ApptorExample` only, untick Copy items if needed. The four Swift files appear and compile with the target. If Xcode left a generated `Assets.xcassets`/`Preview Content` reference, remove its reference too.
+5. Set target `ApptorExample` > General > Minimum Deployments to iOS 15.0. Signing & Capabilities: Bundle Identifier `com.apptorai.push.example`, choose the Apptor team.
+6. File > New > Target > iOS > **Notification Service Extension**. Product Name `ApptorExampleNotificationService`, Language Swift, Embed in Application `ApptorExample`; activate the scheme if asked. Set its Bundle Identifier to `com.apptorai.push.example.notificationservice` and iOS 15.0.
+7. Xcode generated an `ApptorExampleNotificationService` group (and a file inside it) at the project root next to the project. Select that group > Delete > **Move to Trash** (this removes the generated file and folder; the checked-in sources live in `Example/ApptorExampleNotificationService/`, which must be recreated if the folder was removed: restore it with `git checkout -- Example/ApptorExampleNotificationService`). Then drag `Example/ApptorExampleNotificationService/` into the navigator as a synchronized folder, target `ApptorExampleNotificationService` only. Add its `Info.plist` handling in step 10.
+8. File > Add Package Dependencies > **Add Local...** > select the repository root (the folder with `Package.swift`). Add `ApptorPush` to `ApptorExample` and `ApptorPushExtension` to `ApptorExampleNotificationService`.
+9. Target `ApptorExample` > Signing & Capabilities > **+ Capability** > **Push Notifications**, then **+ Capability** > **App Groups** > **+** > `group.com.apptorai.push.example`. Target `ApptorExampleNotificationService` > **+ Capability** > **App Groups** > tick the same group.
+10. Target `ApptorExampleNotificationService` > Info tab > add key `ApptorAppGroup` (String) = `group.com.apptorai.push.example`.
+11. Product > Scheme > Manage Schemes > tick **Shared** for `ApptorExample`. Build (Cmd-B) for an iPhone simulator; run on a real iPhone for push.
+12. Check `git status`: only `Example/ApptorExample.xcodeproj` (and shared scheme) should be new; no duplicated source files. Commit it; CI then builds it.

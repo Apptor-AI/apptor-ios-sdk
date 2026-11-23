@@ -7,7 +7,7 @@ on:
 
 jobs:
   swift-test:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       # Plain `swift test`, NOT ./scripts/test.sh: that script is a local
@@ -17,7 +17,7 @@ jobs:
         run: swift test
 
   ios-simulator:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: xcodebuild test
