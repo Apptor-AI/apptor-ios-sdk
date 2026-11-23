@@ -21,6 +21,9 @@ struct ApptorDependencies: Sendable {
     var deviceInfo: @Sendable () -> DeviceInfo
     var logSink: ApptorLogger.Sink
     var backoff: @Sendable (Int) -> TimeInterval
+    /// How long a register waits for the app's auth handler before it is
+    /// sent without an identity token.
+    var authTimeout: TimeInterval = 10
     var sharedStore: @Sendable (String?) -> SharedStore?
 
     static func live() -> ApptorDependencies {
@@ -42,6 +45,7 @@ struct ApptorDependencies: Sendable {
             deviceInfo: { DeviceInfo.current() },
             logSink: ApptorLogger.systemSink,
             backoff: { RequestQueue.defaultBackoff($0) },
+            authTimeout: 10,
             sharedStore: { SharedStore(appGroup: $0) }
         )
     }
@@ -50,7 +54,7 @@ struct ApptorDependencies: Sendable {
 protocol InstallationProviding: AnyObject {
     func id() throws -> UUID
     func nextSeq() throws -> Int64
-    func resyncSeq(toStored stored: Int64) throws -> Int64
+    func resyncSeq(answered: Int64, ifNewestIs sent: Int64) throws -> Int64?
 }
 
 extension Installation: InstallationProviding {}

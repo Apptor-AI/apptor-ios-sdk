@@ -24,13 +24,20 @@ import Testing
         #expect(try again.id() == first)
     }
 
-    @Test func resyncSetsTheCounterToTheStoredSeqPlusOneEitherWay() throws {
+    @Test func resyncOnlyWhileTheAnsweredWriteIsTheNewest() throws {
         let installation = installation()
         #expect(try installation.nextSeq() == 1)
-        #expect(try installation.resyncSeq(toStored: 10) == 11)
-        // Below the local counter too: the backend's stored seq wins.
-        #expect(try installation.resyncSeq(toStored: 4) == 5)
-        #expect(try self.installation().nextSeq() == 6)
+        // Stale (answered above): max(local, answered) + 1.
+        #expect(try installation.resyncSeq(answered: 10, ifNewestIs: 1) == 11)
+        // Below the window: answered + 1, lower than before.
+        #expect(try installation.resyncSeq(answered: 4, ifNewestIs: 11) == 5)
+        // An answer to an older write once a newer one exists: untouched.
+        #expect(try installation.nextSeq() == 6)
+        #expect(try installation.resyncSeq(answered: 40, ifNewestIs: 5) == nil)
+        #expect(try installation.resyncSeq(answered: 0, ifNewestIs: 5) == nil)
+        // An equal answer is the applied write.
+        #expect(try installation.resyncSeq(answered: 6, ifNewestIs: 6) == nil)
+        #expect(try self.installation().nextSeq() == 7)
     }
 
     @Test func idIsNewAfterTheKeychainItemIsDeleted() throws {

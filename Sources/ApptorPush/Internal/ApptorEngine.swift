@@ -46,6 +46,10 @@ final class ApptorClient: Sendable {
     func setPushConsent(_ enabled: Bool) { post(.setPushConsent(enabled)) }
     func setDeviceToken(_ token: Data) { post(.setDeviceToken(token)) }
 
+    /// Hands the engine an answer as if the queue had received it (tests:
+    /// a late answer to a request that was in flight).
+    func deliver(_ answer: DeviceAnswer, to request: QueuedRequest) { post(.answer(request, answer)) }
+
     /// Returns once every command so far is applied and the queue has nothing
     /// in flight, including the commands those caused (answers, resends).
     /// Retries waiting on their backoff timer are not waited for.
@@ -171,13 +175,19 @@ actor ApptorEngine {
             return
         }
         let authHandler = options.authHandler
+        let authTimeout = deps.authTimeout
+        let log = log
         let post = post
         let queue = RequestQueue(
             fileURL: queueURL,
             sender: APIClient(baseURL: baseURL, appKey: appKey, configuration: deps.sessionConfiguration()),
             identity: { request in
                 guard let authHandler, let customer = Self.customer(request.state.customerId) else { return nil }
-                return await authHandler(customer)
+                guard let token = await Self.identityToken(authHandler, customer: customer, timeout: authTimeout) else {
+                    log.warning("the auth handler timed out after \(Int(authTimeout)) s; the register is sent without an identity token")
+                    return nil
+                }
+                return token
             },
             backoff: deps.backoff,
             onAnswer: { request, answer in post(.answer(request, answer)) },
@@ -361,10 +371,13 @@ actor ApptorEngine {
     }
 
     private func enqueueRegister(
-        _ r: Running, id: UUID, state: RegistrationState, isResync: Bool, seq nextSeq: () throws -> Int64
+        _ r: Running, id: UUID, state: RegistrationState, isResync: Bool, seq nextSeq: () throws -> Int64?
     ) async {
         let seq: Int64
-        do { seq = try nextSeq() } catch {
+        do {
+            guard let next = try nextSeq() else { return } // a newer write decides
+            seq = next
+        } catch {
             log.error("the installation seq is unavailable (\(error.localizedDescription)); the register is postponed")
             return
         }
@@ -391,13 +404,15 @@ actor ApptorEngine {
             let state = await currentState(r)
             guard state.token != nil else { return }
             await enqueueRegister(r, id: sent.installationId, state: state, isResync: true) {
-                try r.installation.resyncSeq(toStored: answer.seq)
+                try r.installation.resyncSeq(answered: answer.seq, ifNewestIs: sent.seq)
             }
         case let .logout(sent):
             guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
             log.info("logout not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(answer.seq + 1)")
             do {
-                let seq = try r.installation.resyncSeq(toStored: answer.seq)
+                guard let seq = try r.installation.resyncSeq(answered: answer.seq, ifNewestIs: sent.seq) else {
+                    return // a newer write decides
+                }
                 await r.queue.enqueue(.logout(LogoutRequest(installationId: sent.installationId, seq: seq, isResync: true)))
             } catch {
                 log.error("the installation seq is unavailable (\(error.localizedDescription)); the logout was not sent again")
@@ -419,6 +434,9 @@ actor ApptorEngine {
     /// backend refused an unverified seq beyond its window and answered its
     /// lower stored seq. An equal answer is the applied write. Once per
     /// original request, only for this installation, never past the maximum.
+    /// Whether the answered write is still the newest one is decided when the
+    /// seq is claimed (`Installation.resyncSeq(answered:ifNewestIs:)`): a late
+    /// answer to an older write is ignored, the newer write's answer decides.
     private func shouldResync(_ stored: Int64, sent: Int64, isResync: Bool?, installation: UUID, _ r: Running) -> Bool {
         guard stored != sent, stored >= 0, isResync != true else { return false }
         guard (try? r.installation.id()) == installation else { return false }
@@ -430,6 +448,53 @@ actor ApptorEngine {
     }
 
     // MARK: - Helpers
+
+    /// The handler's token, or nil when it gives none within `timeout`. The
+    /// handler runs unstructured, so one that ignores cancellation and never
+    /// returns cannot hold the register (or anything queued behind it).
+    static func identityToken(
+        _ handler: @escaping @Sendable (String) async -> String?, customer: String, timeout: TimeInterval
+    ) async -> String? {
+        let gate = OnceGate<String?>()
+        return await withCheckedContinuation { continuation in
+            gate.set(continuation)
+            let work = Task { gate.resume(await handler(customer)) }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
+                gate.resume(nil)
+                work.cancel()
+            }
+        }
+    }
+
+    /// Resumes a continuation once; later results are dropped.
+    private final class OnceGate<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Never>?
+        private var result: T?
+        private var done = false
+
+        func set(_ continuation: CheckedContinuation<T, Never>) {
+            lock.lock()
+            if done, let result { lock.unlock(); continuation.resume(returning: result); return }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func resume(_ value: T) {
+            lock.lock()
+            guard !done else { lock.unlock(); return }
+            done = true
+            if let continuation {
+                self.continuation = nil
+                lock.unlock()
+                continuation.resume(returning: value)
+            } else {
+                result = value
+                lock.unlock()
+            }
+        }
+    }
 
     private static func customer(_ id: String?) -> String? {
         guard let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }

@@ -190,6 +190,7 @@ final class Harness: @unchecked Sendable {
     let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
     let allowed = Box(true)
     let apnsEnvironment = Box("sandbox")
+    let authTimeout = Box<TimeInterval>(10)
     let foreground = ManualForeground()
     let logs = LogCapture()
     let dir = temporaryDirectory()
@@ -217,6 +218,7 @@ final class Harness: @unchecked Sendable {
             deviceInfo: { DeviceInfo(appVersion: "1.2.3", osVersion: "17.4", locale: "en-US", timezone: "Europe/Paris") },
             logSink: logs.sink,
             backoff: { _ in 0.01 },
+            authTimeout: authTimeout.value,
             sharedStore: { _ in nil }
         )
     }
@@ -412,6 +414,30 @@ final class Harness: @unchecked Sendable {
         #expect(last.header("X-Apptor-Identity") == "jwt")
     }
 
+    @Test func aHangingAuthHandlerTimesOutAndTheRegisterGoesWithoutIdentity() async throws {
+        let h = Harness()
+        h.authTimeout.value = 0.2
+        let release = Box(false)
+        // Ignores cancellation on purpose: it hangs until the test ends.
+        let client = await h.started(authHandler: { _ in
+            while !release.value { try? await Task.sleep(nanoseconds: 10_000_000) }
+            return "late"
+        })
+        defer { release.value = true }
+        let started = Date()
+        client.setCustomer("C1")
+        // Let the register reach the hanging handler, then queue a logout behind it.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        client.logout()
+        await client.idle()
+        #expect(Date().timeIntervalSince(started) < 5)
+
+        let withCustomer = try #require(h.server.registers.first { $0.json["customerId"] as? String == "C1" })
+        #expect(withCustomer.header("X-Apptor-Identity") == nil)
+        #expect(h.server.logouts.count == 1) // not blocked behind the handler
+        #expect(h.logs.messages(.warning).contains { $0.contains("timed out") })
+    }
+
     @Test func theIdentityTokenIsNeverLogged() async throws {
         let h = Harness { req, _ in StubServer.applied(req, identity: "anonymous") }
         let client = await h.started(authHandler: { _ in "secret-identity-token" })
@@ -468,7 +494,7 @@ final class Harness: @unchecked Sendable {
         // answered its lower stored seq (7). The resend is answered 7 again.
         let h = Harness { req, _ in StubServer.answer(req, seq: 7) }
         _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
-            .resyncSeq(toStored: 1999)
+            .resyncSeq(answered: 1999, ifNewestIs: 0)
         let client = await h.started()
         let registers = h.server.registers
         #expect(registers.map(\.seq) == [2001, 8]) // once, never a loop
@@ -483,7 +509,7 @@ final class Harness: @unchecked Sendable {
     @Test func aLogoutAnsweredBelowTheSentSeqIsResentOnce() async throws {
         let h = Harness()
         _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
-            .resyncSeq(toStored: 1999)
+            .resyncSeq(answered: 1999, ifNewestIs: 0)
         let client = await h.started()
         h.server.setResponder { req, _ in
             req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 3)
@@ -491,6 +517,101 @@ final class Harness: @unchecked Sendable {
         client.logout()
         await client.idle()
         #expect(h.server.logouts.map(\.seq) == [2002, 4])
+    }
+
+    /// A backend that orders writes by seq like the real one: a write
+    /// applies only above the stored seq, and every answer is the stored seq.
+    final class SeqBackend: @unchecked Sendable {
+        let stored: Box<Int64>
+        let applied = Box<[String: Any]>([:])
+        init(stored: Int64) { self.stored = Box(stored) }
+        func respond(_ req: StubServer.Request) -> (Int, Data) {
+            var answer: Int64 = 0
+            stored.mutate { current in
+                if req.seq > current {
+                    current = req.seq
+                    if req.path == "devices" { applied.value = req.json } else { applied.value = [:] }
+                }
+                answer = current
+            }
+            return StubServer.answer(req, seq: answer)
+        }
+    }
+
+    @Test func aLateStaleAnswerNeverLowersTheSeqBelowANewerWrite() async throws {
+        // The backend is at 40. A (seq 1) is answered 40 and resent as R at 41.
+        let backend = SeqBackend(stored: 40)
+        let h = Harness { req, _ in backend.respond(req) }
+        let client = await h.started()
+        #expect(h.server.registers.map(\.seq) == [1, 41])
+        let id = try #require(UUID(uuidString: h.server.registers[0].json["installationId"] as? String ?? ""))
+
+        // A write in between: C goes out at 42 and is applied.
+        client.setCustomer("C1")
+        await client.idle()
+        #expect(backend.stored.value == 42)
+
+        // B (seq 2) was in flight alongside A; its answer (40) arrives late.
+        let b = RegisterRequest(installationId: id, seq: 2, state: sampleState())
+        client.deliver(DeviceAnswer(identity: "not_required", seq: 40), to: .register(b))
+        await client.idle()
+        #expect(h.server.registers.count == 3) // ignored: a newer write decides
+
+        // The next change must really be applied.
+        client.setPushConsent(true)
+        await client.idle()
+        let applied = backend.applied.value
+        #expect(applied["pushConsent"] as? Bool == true)
+        #expect(applied["customerId"] as? String == "C1")
+        #expect(h.server.registers.last?.seq == 43)
+        #expect(backend.stored.value == 43)
+    }
+
+    @Test func twoInFlightStaleRegistersAndAWriteBetweenStillEndApplied() async throws {
+        let backend = SeqBackend(stored: 40)
+        let h = Harness { req, _ in backend.respond(req) }
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        // Three writes issued before any answer is handled: all are stale.
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        client.setPushConsent(true)
+        client.setCustomer("C1")
+        await client.idle()
+        let id = try #require(UUID(uuidString: h.server.registers[0].json["installationId"] as? String ?? ""))
+        client.setCustomer("C2")
+        await client.idle()
+        // Both early registers' stale answers arrive late.
+        for seq: Int64 in [1, 2] {
+            client.deliver(DeviceAnswer(identity: "not_required", seq: 40),
+                           to: .register(RegisterRequest(installationId: id, seq: seq, state: sampleState())))
+        }
+        await client.idle()
+        client.setPushConsent(false)
+        await client.idle()
+
+        let applied = backend.applied.value
+        #expect(applied["customerId"] as? String == "C2")
+        #expect(applied["pushConsent"] as? Bool == false)
+        #expect(applied["token"] as? String == "ab01")
+        #expect(h.server.registers.last?.seq == backend.stored.value)
+    }
+
+    @Test func aBelowWindowAnswerToAnOlderWriteDoesNotLowerTheSeq() async throws {
+        let backend = SeqBackend(stored: 0)
+        let h = Harness { req, _ in backend.respond(req) }
+        let client = await h.started()
+        client.setPushConsent(true)
+        await client.idle()
+        let id = try #require(UUID(uuidString: h.server.registers[0].json["installationId"] as? String ?? ""))
+        // A late "below" answer to seq 1, after seq 2 was issued: ignored.
+        client.deliver(DeviceAnswer(identity: "not_required", seq: 0),
+                       to: .register(RegisterRequest(installationId: id, seq: 1, state: sampleState())))
+        await client.idle()
+        #expect(h.server.registers.map(\.seq) == [1, 2])
+        client.setCustomer("C1")
+        await client.idle()
+        #expect(h.server.registers.last?.seq == 3)
+        #expect(backend.applied.value["customerId"] as? String == "C1")
     }
 
     @Test func anEqualAnsweredSeqIsTheAppliedWriteAndIsNotResent() async throws {
