@@ -159,6 +159,13 @@ struct FixedNotificationSettings: NotificationSettingsProvider {
     func pushAllowed() async -> Bool { allowed.value }
 }
 
+final class InMemoryPendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
+    let stored = Box<PendingLogout?>(nil)
+    func load() -> PendingLogout? { stored.value }
+    func save(_ pending: PendingLogout) { stored.value = pending }
+    func clear() { stored.value = nil }
+}
+
 final class InMemoryInputsStore: InputsStore, @unchecked Sendable {
     let stored = Box(StoredInputs())
     /// Simulates the file before the first unlock after a reboot.
@@ -179,6 +186,7 @@ final class Harness: @unchecked Sendable {
     let secure = InMemorySecureStore()
     let marker = InMemoryMarkerStore()
     let inputs = InMemoryInputsStore()
+    let pendingLogout = InMemoryPendingLogoutStore()
     let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
     let allowed = Box(true)
     let apnsEnvironment = Box("sandbox")
@@ -201,6 +209,7 @@ final class Harness: @unchecked Sendable {
                 return config
             },
             inputs: inputs,
+            pendingLogout: pendingLogout,
             notificationSettings: FixedNotificationSettings(allowed: allowed),
             apnsEnvironment: { env.value },
             foreground: foreground,
@@ -454,6 +463,36 @@ final class Harness: @unchecked Sendable {
         #expect(h.server.registers.last?.seq == 42)
     }
 
+    @Test func aRegisterAnsweredBelowTheSentSeqIsResentOnceAboveTheStoredSeq() async throws {
+        // The backend refused an unverified write beyond its window and
+        // answered its lower stored seq (7). The resend is answered 7 again.
+        let h = Harness { req, _ in StubServer.answer(req, seq: 7) }
+        _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
+            .resyncSeq(toStored: 1999)
+        let client = await h.started()
+        let registers = h.server.registers
+        #expect(registers.map(\.seq) == [2001, 8]) // once, never a loop
+        #expect(registers[1].json["token"] as? String == "ab01")
+
+        h.server.setResponder { req, _ in StubServer.applied(req) }
+        client.setPushConsent(true)
+        await client.idle()
+        #expect(h.server.registers.last?.seq == 9)
+    }
+
+    @Test func aLogoutAnsweredBelowTheSentSeqIsResentOnce() async throws {
+        let h = Harness()
+        _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
+            .resyncSeq(toStored: 1999)
+        let client = await h.started()
+        h.server.setResponder { req, _ in
+            req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 3)
+        }
+        client.logout()
+        await client.idle()
+        #expect(h.server.logouts.map(\.seq) == [2002, 4])
+    }
+
     @Test func anEqualAnsweredSeqIsTheAppliedWriteAndIsNotResent() async throws {
         let h = Harness()
         _ = await h.started()
@@ -537,6 +576,64 @@ final class Harness: @unchecked Sendable {
         let last = try #require(h.server.registers.last).json
         #expect(last["token"] as? String == "ab01")
         #expect(last["pushConsent"] as? Bool == true)
+    }
+
+    // MARK: Logout through a locked keychain
+
+    @Test func aLogoutWhileTheKeychainIsLockedIsSentOnTheNextForeground() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        let before = h.server.requests.count
+
+        h.secure.locked = true
+        client.logout()
+        await client.idle()
+        #expect(h.server.requests.count == before)
+        #expect(h.inputs.stored.value.customerId == nil) // cleared at once
+        #expect(h.pendingLogout.stored.value?.sendLogout == true)
+
+        h.secure.locked = false
+        h.foreground.fire()
+        await client.idle()
+        let logout = try #require(h.server.logouts.last)
+        let register = try #require(h.server.registers.last)
+        #expect(logout.seq > h.server.registers[0].seq)
+        #expect(register.seq > logout.seq)
+        #expect(register.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
+        #expect(h.server.logouts.count == 1)
+    }
+
+    @Test func aPendingLogoutSurvivesARestartEvenWithTheStateFileLocked() async throws {
+        let h = Harness()
+        let first = await h.started()
+        first.setCustomer("C1")
+        await first.idle()
+
+        // A launch before the first unlock: neither the keychain nor the
+        // state file can be read.
+        h.secure.locked = true
+        h.inputs.locked.value = true
+        let locked = h.client()
+        locked.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        locked.logout()
+        await locked.idle()
+        #expect(h.server.logouts.isEmpty)
+        #expect(h.pendingLogout.stored.value == PendingLogout(sendLogout: true, clearCustomer: true))
+        #expect(h.inputs.stored.value.customerId == "C1") // not readable, so not touched
+
+        // Next launch, unlocked: the logout goes out and the customer is gone.
+        h.secure.locked = false
+        h.inputs.locked.value = false
+        let second = h.client()
+        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await second.idle()
+        #expect(h.server.logouts.count == 1)
+        #expect(h.inputs.stored.value.customerId == nil)
+        #expect(h.server.registers.last?.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
     }
 
     // MARK: Saved state

@@ -12,6 +12,7 @@ struct ApptorDependencies: Sendable {
     var queueFileURL: @Sendable () throws -> URL
     var sessionConfiguration: @Sendable () -> URLSessionConfiguration
     var inputs: InputsStore
+    var pendingLogout: PendingLogoutStore
     var notificationSettings: NotificationSettingsProvider
     /// `sandbox` or `production`.
     var apnsEnvironment: @Sendable () -> String
@@ -33,6 +34,7 @@ struct ApptorDependencies: Sendable {
             queueFileURL: { try RequestQueue.defaultFileURL() },
             sessionConfiguration: { APIClient.sessionConfiguration() },
             inputs: FileInputsStore(),
+            pendingLogout: FilePendingLogoutStore(),
             notificationSettings: SystemNotificationSettings(),
             apnsEnvironment: { ProvisioningProfile.apnsEnvironment(profile: ProvisioningProfile.embedded()) },
             foreground: SystemForegroundTrigger(),
@@ -48,7 +50,7 @@ struct ApptorDependencies: Sendable {
 protocol InstallationProviding: AnyObject {
     func id() throws -> UUID
     func nextSeq() throws -> Int64
-    func nextSeq(after stored: Int64) throws -> Int64
+    func resyncSeq(toStored stored: Int64) throws -> Int64
 }
 
 extension Installation: InstallationProviding {}
@@ -223,5 +225,71 @@ final class FileInputsStore: InputsStore, @unchecked Sendable {
         } catch {
             Self.log.error("push state not saved: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+// MARK: - A logout that could not be sent or applied yet
+
+/// A logout the SDK still owes: `sendLogout` while the installation id was
+/// unreadable (keychain locked), `clearCustomer` while the saved state was
+/// unreadable. Holds no personal data.
+struct PendingLogout: Codable, Equatable, Sendable {
+    var sendLogout = false
+    var clearCustomer = false
+    var isEmpty: Bool { !sendLogout && !clearCustomer }
+}
+
+protocol PendingLogoutStore: Sendable {
+    func load() -> PendingLogout?
+    func save(_ pending: PendingLogout)
+    func clear()
+}
+
+/// `Application Support/apptor-pending-logout.json` with NO file protection,
+/// like the install marker: a logout made before the first unlock (when the
+/// keychain and the protected state file are both unreadable) is still
+/// recorded. Excluded from backup.
+final class FilePendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
+    static let fileName = "apptor-pending-logout.json"
+    private static let log = Logger(subsystem: "ai.apptor.push", category: "state")
+
+    private let url: () throws -> URL
+
+    init(url: @escaping () throws -> URL = FilePendingLogoutStore.defaultURL) {
+        self.url = url
+    }
+
+    static func defaultURL() throws -> URL {
+        try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent(fileName)
+    }
+
+    func load() -> PendingLogout? {
+        guard let url = try? url(), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(PendingLogout.self, from: data)
+    }
+
+    func save(_ pending: PendingLogout) {
+        do {
+            var url = try url()
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #if os(iOS)
+            try JSONEncoder().encode(pending).write(to: url, options: [.atomic, .noFileProtection])
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: url.path)
+            #else
+            try JSONEncoder().encode(pending).write(to: url, options: .atomic)
+            #endif
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        } catch {
+            Self.log.error("pending logout not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func clear() {
+        guard let url = try? url() else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }

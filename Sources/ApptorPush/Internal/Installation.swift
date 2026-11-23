@@ -81,13 +81,15 @@ final class Installation {
         return stored.seq
     }
 
-    /// Resyncs to the device's seq as stored by the backend: the counter
-    /// becomes `max(local, stored) + 1`, persisted, and is returned. It never
-    /// goes down.
-    func nextSeq(after stored: Int64) throws -> Int64 {
+    /// Resyncs to the device's seq as stored by the backend after a write
+    /// whose answer did not match the sent seq: the counter becomes
+    /// `stored + 1`, persisted, and is returned. It may go DOWN: a seq beyond
+    /// the backend's unverified window is refused and answered with the lower
+    /// stored one, and only a seq just above that one is accepted.
+    func resyncSeq(toStored stored: Int64) throws -> Int64 {
         Self.lock.lock(); defer { Self.lock.unlock() }
         var current = try load()
-        current.seq = max(current.seq, stored) + 1
+        current.seq = max(stored, 0) + 1
         try save(current)
         return current.seq
     }

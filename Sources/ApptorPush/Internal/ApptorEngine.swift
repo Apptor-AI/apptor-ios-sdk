@@ -12,6 +12,8 @@ final class ApptorClient: Sendable {
         case setPushConsent(Bool)
         case setDeviceToken(Data)
         case foreground
+        /// The queue is about to send: a good moment for a pending logout.
+        case flushing
         case answer(QueuedRequest, DeviceAnswer)
         case barrier(CheckedContinuation<Void, Never>)
     }
@@ -76,9 +78,11 @@ final class ApptorClient: Sendable {
 /// - The identity token is asked for when a register is sent, not when it is
 ///   queued, and only when a customer is set. It is never logged.
 /// - Every device-write answer carries the device's stored seq. An answer
-///   above the seq that was sent means the write was stale: the counter jumps
-///   past it and the current state is sent once more. An equal answer is the
-///   applied write (the backend echoes the applied seq).
+///   above the seq that was sent means the write was stale; one
+///   below it means an unverified seq beyond the backend's window was
+///   refused. Either way the counter becomes stored+1 and the current state
+///   is sent once more. An equal answer is the applied write (the backend
+///   echoes the applied seq).
 actor ApptorEngine {
     static let sdkVersion = "0.1.0"
     static let resendInterval: TimeInterval = 24 * 60 * 60
@@ -127,6 +131,7 @@ actor ApptorEngine {
         case let .setPushConsent(enabled): await setPushConsent(enabled)
         case let .setDeviceToken(token): await setDeviceToken(token)
         case .foreground: await registerIfNeeded(periodic: true)
+        case .flushing: if case let .running(r) = phase { await sendPendingLogout(r) }
         case let .answer(request, answer): await handle(answer, to: request)
         case let .barrier(done): done.resume()
         }
@@ -175,7 +180,8 @@ actor ApptorEngine {
                 return await authHandler(customer)
             },
             backoff: deps.backoff,
-            onAnswer: { request, answer in post(.answer(request, answer)) }
+            onAnswer: { request, answer in post(.answer(request, answer)) },
+            willFlush: { post(.flushing) }
         )
         let running = Running(
             appKey: appKey, baseURL: baseURL, options: options, installation: installation,
@@ -208,19 +214,39 @@ actor ApptorEngine {
         await registerIfNeeded(periodic: false)
     }
 
+    /// A logout is never lost: it is recorded first (in an unprotected file)
+    /// and sent as soon as the installation id is readable. The customer is
+    /// cleared locally at once, or as soon as the saved state is readable.
     private func logout() async {
-        guard let r = running("logout") else { return }
-        inputs.customerId = nil
-        deps.inputs.save(inputs)
-        do {
-            let id = try r.installation.id()
-            await r.queue.enqueue(.logout(LogoutRequest(installationId: id, seq: try r.installation.nextSeq())))
-        } catch {
-            log.error("Apptor.logout: the installation id is unavailable (\(error.localizedDescription)); the logout was not sent")
+        guard started("logout") != nil else { return }
+        var pending = deps.pendingLogout.load() ?? PendingLogout()
+        pending.sendLogout = true
+        if loadInputs() {
+            inputs.customerId = nil
+            deps.inputs.save(inputs)
+        } else {
+            pending.clearCustomer = true
         }
+        deps.pendingLogout.save(pending)
         // The backend clears the device on logout; the device stays
-        // registered, now without a customer.
+        // registered, now without a customer (registerIfNeeded sends the
+        // logout first).
         await registerIfNeeded(periodic: false)
+    }
+
+    /// Sends the recorded logout, before any register that follows it.
+    private func sendPendingLogout(_ r: Running) async {
+        guard var pending = deps.pendingLogout.load(), pending.sendLogout else { return }
+        let request: LogoutRequest
+        do {
+            request = LogoutRequest(installationId: try r.installation.id(), seq: try r.installation.nextSeq())
+        } catch {
+            log.warning("Apptor.logout: the installation id is unavailable (\(error.localizedDescription)); the logout is kept and sent later")
+            return
+        }
+        await r.queue.enqueue(.logout(request))
+        pending.sendLogout = false
+        pending.isEmpty ? deps.pendingLogout.clear() : deps.pendingLogout.save(pending)
     }
 
     private func setPushConsent(_ enabled: Bool) async {
@@ -243,6 +269,17 @@ actor ApptorEngine {
 
     // MARK: - Registering
 
+    /// The running state, whether or not the saved state is readable.
+    private func started(_ call: String) -> Running? {
+        switch phase {
+        case let .running(r): return r
+        case .disabled: return nil
+        case .notStarted:
+            log.warning("Apptor.\(call) called before Apptor.initialize; ignored")
+            return nil
+        }
+    }
+
     /// The running state, when `call` may change the inputs now.
     private func running(_ call: String) -> Running? {
         switch phase {
@@ -264,6 +301,13 @@ actor ApptorEngine {
         do {
             inputs = try deps.inputs.load()
             inputsLoaded = true
+            // A logout made while the state could not be read.
+            if var pending = deps.pendingLogout.load(), pending.clearCustomer {
+                inputs.customerId = nil
+                deps.inputs.save(inputs)
+                pending.clearCustomer = false
+                pending.isEmpty ? deps.pendingLogout.clear() : deps.pendingLogout.save(pending)
+            }
         } catch {
             log.debug("saved push state not readable yet: \(error.localizedDescription)")
         }
@@ -291,7 +335,9 @@ actor ApptorEngine {
     /// Registers when the state changed, or (`periodic`) when the last
     /// register is 24 h old.
     private func registerIfNeeded(periodic: Bool) async {
-        guard case let .running(r) = phase, loadInputs() else { return }
+        guard case let .running(r) = phase else { return }
+        await sendPendingLogout(r)
+        guard loadInputs() else { return }
         let state = await currentState(r)
         guard state.token != nil else {
             log.debug("no device token yet; the register waits for Apptor.setDeviceToken")
@@ -341,17 +387,17 @@ actor ApptorEngine {
                 log.warning("a customer is set but the backend answered identity \"anonymous\": the auth handler returned no identity token, the token expired, or it was signed with a key this app does not know")
             }
             guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
-            log.info("register was stale (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq above it")
+            log.info("register not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(answer.seq + 1)")
             let state = await currentState(r)
             guard state.token != nil else { return }
             await enqueueRegister(r, id: sent.installationId, state: state, isResync: true) {
-                try r.installation.nextSeq(after: answer.seq)
+                try r.installation.resyncSeq(toStored: answer.seq)
             }
         case let .logout(sent):
             guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
-            log.info("logout was stale (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq above it")
+            log.info("logout not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(answer.seq + 1)")
             do {
-                let seq = try r.installation.nextSeq(after: answer.seq)
+                let seq = try r.installation.resyncSeq(toStored: answer.seq)
                 await r.queue.enqueue(.logout(LogoutRequest(installationId: sent.installationId, seq: seq, isResync: true)))
             } catch {
                 log.error("the installation seq is unavailable (\(error.localizedDescription)); the logout was not sent again")
@@ -369,10 +415,12 @@ actor ApptorEngine {
         }
     }
 
-    /// Once per original request, only for this installation, and never past
-    /// the backend's maximum.
+    /// Any mismatch: above the sent seq the write was stale; below it the
+    /// backend refused an unverified seq beyond its window and answered its
+    /// lower stored seq. An equal answer is the applied write. Once per
+    /// original request, only for this installation, never past the maximum.
     private func shouldResync(_ stored: Int64, sent: Int64, isResync: Bool?, installation: UUID, _ r: Running) -> Bool {
-        guard stored > sent, isResync != true else { return false }
+        guard stored != sent, stored >= 0, isResync != true else { return false }
         guard (try? r.installation.id()) == installation else { return false }
         guard stored < Self.maxSeq else {
             log.error("the backend's seq for this device is at its maximum; the write was not sent again")

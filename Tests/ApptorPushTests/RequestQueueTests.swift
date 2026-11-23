@@ -269,3 +269,69 @@ final class DelayRecorder: @unchecked Sendable {
     func record(_ attempt: Int) { lock.lock(); values.append(attempt); lock.unlock() }
     var attempts: [Int] { lock.lock(); defer { lock.unlock() }; return values }
 }
+
+// MARK: - The queue file before the first unlock
+
+final class LockableReader: @unchecked Sendable {
+    let locked = Box(false)
+    func read(_ url: URL) throws -> Data? {
+        if locked.value { throw CocoaError(.fileReadNoPermission) }
+        return try RequestQueue.readFile(url)
+    }
+}
+
+@Suite struct RequestQueueLockedFileTests {
+    let dir = temporaryDirectory()
+    var url: URL { dir.appendingPathComponent("queue.json") }
+    let installationId = UUID()
+
+    func event(_ n: Int) -> QueuedRequest {
+        .event(PushEvent(installationId: installationId, type: .received, deliveryId: UUID(), at: Date(timeIntervalSince1970: Double(n))))
+    }
+
+    @Test func anUnreadableQueueFileIsNeverOverwrittenNorSentAndIsMergedOnceReadable() async throws {
+        let original = RequestQueue(fileURL: url)
+        let register = QueuedRequest.register(RegisterRequest(installationId: installationId, seq: 3, state: sampleState()))
+        await original.enqueue(register)
+        await original.enqueue(event(1))
+        let saved = try Data(contentsOf: url)
+
+        let reader = LockableReader()
+        reader.locked.value = true
+        let queue = RequestQueue(fileURL: url, read: { try reader.read($0) })
+        #expect(await queue.enqueue(event(2)))
+        #expect(try Data(contentsOf: url) == saved) // not reset, not overwritten
+
+        let sender = FakeSender()
+        let locked = await queue.flush(using: sender)
+        #expect(locked.retryLater)
+        #expect(await sender.posts.isEmpty)
+        #expect(try Data(contentsOf: url) == saved)
+
+        reader.locked.value = false
+        let result = await queue.flush(using: sender)
+        #expect(!result.retryLater)
+        let posts = await sender.posts
+        #expect(posts.map(\.path) == ["devices", "events"])
+        #expect((posts[1].json["events"] as? [Any])?.count == 2) // the saved event and the new one
+        #expect(await queue.pending.isEmpty)
+    }
+
+    @Test func aQueuedWriteAcceptedWhileLockedFollowsTheCollapseRulesOnMerge() async throws {
+        let original = RequestQueue(fileURL: url)
+        await original.enqueue(.register(RegisterRequest(installationId: installationId, seq: 3, state: sampleState())))
+
+        let reader = LockableReader()
+        reader.locked.value = true
+        let queue = RequestQueue(fileURL: url, read: { try reader.read($0) })
+        await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: 5, state: sampleState(pushConsent: false))))
+        reader.locked.value = false
+        await queue.enqueue(event(1)) // loads and merges
+        let registers = await queue.pending.compactMap { request -> Int64? in
+            if case let .register(r) = request { return r.seq } else { return nil }
+        }
+        #expect(registers == [5])
+        let reread = RequestQueue(fileURL: url)
+        #expect(await reread.pending.count == 2)
+    }
+}

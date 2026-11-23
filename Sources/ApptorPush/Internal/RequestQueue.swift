@@ -95,6 +95,13 @@ actor RequestQueue {
     private let identity: IdentityProvider
     private let backoff: @Sendable (Int) -> TimeInterval
     private let onAnswer: AnswerHandler?
+    private let willFlush: (@Sendable () async -> Void)?
+    private let read: @Sendable (URL) throws -> Data?
+    /// False while the queue file exists but cannot be read (before the first
+    /// unlock after a reboot). The file is then never written and nothing is
+    /// sent; what is enqueued meanwhile is kept in memory and merged into the
+    /// file's entries once it can be read.
+    private var loaded = false
 
     private var entries: [Entry]
     private var flushing = false
@@ -123,14 +130,31 @@ actor RequestQueue {
         sender: RequestSender? = nil,
         identity: @escaping IdentityProvider = { _ in nil },
         backoff: @escaping @Sendable (Int) -> TimeInterval = { RequestQueue.defaultBackoff($0) },
-        onAnswer: AnswerHandler? = nil
+        onAnswer: AnswerHandler? = nil,
+        willFlush: (@Sendable () async -> Void)? = nil,
+        read: @escaping @Sendable (URL) throws -> Data? = { try RequestQueue.readFile($0) }
     ) {
         self.fileURL = fileURL
         self.sender = sender
         self.identity = identity
         self.backoff = backoff
         self.onAnswer = onAnswer
-        self.entries = Self.load(fileURL)
+        self.willFlush = willFlush
+        self.read = read
+        self.entries = []
+        if let stored = try? Self.load(fileURL, read: read) {
+            entries = stored
+            loaded = true
+        } else {
+            Self.log.error("push queue file cannot be read yet (device locked since restart); keeping it as it is")
+        }
+    }
+
+    /// The file's bytes, nil when there is no file. Throws when it exists but
+    /// cannot be read.
+    static func readFile(_ url: URL) throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
     }
 
     var pending: [QueuedRequest] { entries.map(\.request) }
@@ -139,6 +163,15 @@ actor RequestQueue {
     /// (see `registerBody`), or one older than a queued device write.
     @discardableResult
     func enqueue(_ request: QueuedRequest) -> Bool {
+        _ = ensureLoaded()
+        guard insert(request) else { return false }
+        persist()
+        scheduleFlush()
+        return true
+    }
+
+    /// Applies the collapse rules to `entries`; false when not queued.
+    private func insert(_ request: QueuedRequest) -> Bool {
         switch request {
         case let .register(new):
             guard Self.registerBody(new) != nil else {
@@ -159,8 +192,19 @@ actor RequestQueue {
         }
         entries.append(Entry(id: UUID(), request: request))
         trimEvents()
+        return true
+    }
+
+    /// Reads the file if it was unreadable so far, and merges what was
+    /// enqueued meanwhile into it (newer than anything in the file).
+    private func ensureLoaded() -> Bool {
+        guard !loaded else { return true }
+        guard let stored = try? Self.load(fileURL, read: read) else { return false }
+        let meanwhile = entries
+        entries = stored
+        loaded = true
+        for entry in meanwhile { _ = insert(entry.request) }
         persist()
-        scheduleFlush()
         return true
     }
 
@@ -170,6 +214,12 @@ actor RequestQueue {
         defer { release() }
         let identity = identity ?? self.identity
         var result = FlushResult()
+        guard ensureLoaded() else {
+            // Sending now could only be followed by older writes from the file.
+            result.retryLater = true
+            return result
+        }
+        await willFlush?()
 
         let deviceWrites = entries
             .filter { if case .event = $0.request { return false } else { return true } }
@@ -461,8 +511,10 @@ actor RequestQueue {
 
     // MARK: - Persistence
 
-    private static func load(_ url: URL) -> [Entry] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+    /// Throws only when the file exists but cannot be read; a corrupt file
+    /// starts empty.
+    private static func load(_ url: URL, read: (URL) throws -> Data?) throws -> [Entry] {
+        guard let data = try read(url) else { return [] }
         do {
             return try JSONDecoder().decode([Entry].self, from: data)
         } catch {
@@ -472,6 +524,7 @@ actor RequestQueue {
     }
 
     private func persist() {
+        guard loaded else { return } // never overwrite a file not read yet
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true

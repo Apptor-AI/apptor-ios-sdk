@@ -24,13 +24,13 @@ import Testing
         #expect(try again.id() == first)
     }
 
-    @Test func nextSeqAfterAStoredSeqJumpsAboveIt() throws {
+    @Test func resyncSetsTheCounterToTheStoredSeqPlusOneEitherWay() throws {
         let installation = installation()
         #expect(try installation.nextSeq() == 1)
-        #expect(try installation.nextSeq(after: 10) == 11)
-        // Never goes down: a stored seq below the local one is ignored.
-        #expect(try installation.nextSeq(after: 2) == 12)
-        #expect(try self.installation().nextSeq() == 13)
+        #expect(try installation.resyncSeq(toStored: 10) == 11)
+        // Below the local counter too: the backend's stored seq wins.
+        #expect(try installation.resyncSeq(toStored: 4) == 5)
+        #expect(try self.installation().nextSeq() == 6)
     }
 
     @Test func idIsNewAfterTheKeychainItemIsDeleted() throws {
