@@ -125,6 +125,10 @@ struct ServiceEnvironment: Sendable {
     static let defaultImageTimeout: TimeInterval = 8
     static let defaultReportTimeout: TimeInterval = 8
     static let defaultMaxImageBytes = 10 * 1024 * 1024
+    /// How long after `didReceive` a ready notification still waits for its
+    /// receipt post, so most receipts reach the backend at once rather than
+    /// at the app's next launch.
+    static let defaultReceiptGrace: TimeInterval = 2
 
     var sharedConfig: @Sendable () -> SharedConfig?
     var sender: @Sendable (SharedConfig) -> RequestSender
@@ -139,6 +143,7 @@ struct ServiceEnvironment: Sendable {
     var imageTimeout: TimeInterval = defaultImageTimeout
     var reportTimeout: TimeInterval = defaultReportTimeout
     var maxImageBytes: Int = defaultMaxImageBytes
+    var receiptGrace: TimeInterval = defaultReceiptGrace
 
     static func live(appGroup: String?) -> ServiceEnvironment {
         let shared = SharedStore(appGroup: appGroup)
@@ -155,10 +160,11 @@ struct ServiceEnvironment: Sendable {
 
 /// Prepares Apptor notifications and reports their receipt. The receipt is
 /// posted directly (there is no queue in the extension), bounded by
-/// `reportTimeout`, in parallel with the image. The notification is
-/// delivered as soon as its content is ready; when the post has not
-/// succeeded by then (or fails, or times out) the event goes to the App Group
-/// file the app's queue sends from. The receipt is settled once, so a post
+/// `reportTimeout`, in parallel with the image. Once the content is ready the
+/// notification waits for the post only until `receiptGrace` after
+/// `didReceive`; when the post has not succeeded by then (or fails, or times
+/// out) the event goes to the App Group file the app's queue sends from, and
+/// the notification is delivered at once. The receipt is settled once, so a post
 /// that succeeds after that writes nothing; the rare duplicate the app then
 /// sends is ignored by the backend (first receipt per delivery wins).
 final class NotificationService: @unchecked Sendable {
@@ -184,13 +190,19 @@ final class NotificationService: @unchecked Sendable {
         let key = UUID()
         lock.lock(); sessions[key] = session; lock.unlock()
 
+        let graceDeadline = Date().addingTimeInterval(env.receiptGrace)
         Task { await Self.report(session, config: config, env: env) }
         Task {
             if let content = await Self.attachImage(payload, to: session.original, env: env) {
                 session.setBest(content)
             }
-            // Never held for the receipt: a post still running is settled now
-            // by saving the event for the app; its later answer changes nothing.
+            // Wait for the receipt only until the grace deadline; a post still
+            // running then is settled by saving the event for the app, and its
+            // later answer changes nothing.
+            let remaining = graceDeadline.timeIntervalSinceNow
+            if remaining > 0 {
+                _ = await withTimeout(remaining) { await session.waitForReport(); return true }
+            }
             session.settleReport(save: true)
             session.deliver()
             self.remove(key)
@@ -213,7 +225,10 @@ final class NotificationService: @unchecked Sendable {
     // MARK: Steps
 
     private static func report(_ session: Session, config: SharedConfig?, env: ServiceEnvironment) async {
-        guard let config, let event = session.event else { return }
+        guard let config, let event = session.event else {
+            session.settleReport(save: false) // nothing to report
+            return
+        }
         let sender = env.sender(config)
         let body = PushEvent.eventsBody([event])
         let result = await withTimeout(env.reportTimeout) { await sender.post("events", body: body, identity: nil) }
@@ -276,6 +291,7 @@ final class NotificationService: @unchecked Sendable {
         private var handler: ((UNNotificationContent) -> Void)?
         private var best: UNNotificationContent
         private var reportSettled = false
+        private var reportWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(original: UNNotificationContent, handler: @escaping (UNNotificationContent) -> Void,
              event: PushEvent?, pending: PendingEventsStore?) {
@@ -303,9 +319,25 @@ final class NotificationService: @unchecked Sendable {
             lock.lock()
             let first = !reportSettled
             reportSettled = true
+            let waiters = reportWaiters
+            reportWaiters = []
             lock.unlock()
-            guard first, save, let event else { return }
-            pending?.add(event)
+            if first, save, let event { pending?.add(event) }
+            waiters.forEach { $0.resume() }
+        }
+
+        /// Returns once the receipt is settled (posted, saved or nothing to report).
+        func waitForReport() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if reportSettled {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    reportWaiters.append(continuation)
+                    lock.unlock()
+                }
+            }
         }
 
         /// The process may end any moment now: show what there is, and keep
