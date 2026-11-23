@@ -81,6 +81,17 @@ final class Installation {
         return stored.seq
     }
 
+    /// Resyncs to the device's seq as stored by the backend: the counter
+    /// becomes `max(local, stored) + 1`, persisted, and is returned. It never
+    /// goes down.
+    func nextSeq(after stored: Int64) throws -> Int64 {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        var current = try load()
+        current.seq = max(current.seq, stored) + 1
+        try save(current)
+        return current.seq
+    }
+
     /// Caller holds the lock.
     private func load() throws -> Stored {
         if protectedDataAvailable() == false { throw SecureStoreError.unavailable }

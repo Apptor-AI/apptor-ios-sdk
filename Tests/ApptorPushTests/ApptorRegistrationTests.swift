@@ -1,0 +1,699 @@
+import Foundation
+import Testing
+import UserNotifications
+@testable import ApptorPush
+
+// MARK: - A fake push API behind a URLProtocol stub
+
+/// One fake push API per test, reached through its own random host, so tests
+/// that run in parallel never see each other's requests.
+final class StubServer: @unchecked Sendable {
+    struct Request {
+        let urlRequest: URLRequest
+        let body: Data
+
+        /// The path under the `push/v1` base, e.g. `devices`.
+        var path: String {
+            let full = urlRequest.url?.path ?? ""
+            return full.hasPrefix("/push/v1/") ? String(full.dropFirst("/push/v1/".count)) : full
+        }
+        var json: [String: Any] {
+            (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        }
+        var seq: Int64 { (json["seq"] as? NSNumber)?.int64Value ?? -1 }
+        func header(_ name: String) -> String? { urlRequest.value(forHTTPHeaderField: name) }
+    }
+
+    /// The default answer echoes the sent seq: the write was applied.
+    typealias Responder = @Sendable (Request, Int) -> (Int, Data)
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var servers: [String: StubServer] = [:]
+
+    let host = "\(UUID().uuidString.lowercased()).example.invalid"
+    var baseURL: URL { URL(string: "https://\(host)/push/v1")! }
+
+    private let lock = NSLock()
+    private var recorded: [Request] = []
+    private var respond: Responder?
+
+    init(_ respond: Responder? = nil) {
+        self.respond = respond
+        Self.lock.lock(); Self.servers[host] = self; Self.lock.unlock()
+    }
+
+    static func server(for host: String?) -> StubServer? {
+        guard let host else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return servers[host]
+    }
+
+    func setResponder(_ respond: @escaping Responder) {
+        lock.lock(); self.respond = respond; lock.unlock()
+    }
+
+    var requests: [Request] { lock.lock(); defer { lock.unlock() }; return recorded }
+    var registers: [Request] { requests.filter { $0.path == "devices" } }
+    var logouts: [Request] { requests.filter { $0.path.hasSuffix("/logout") } }
+
+    func handle(_ request: URLRequest, body: Data) -> (Int, Data) {
+        let req = Request(urlRequest: request, body: body)
+        lock.lock()
+        recorded.append(req)
+        let index = recorded.filter { $0.path == req.path }.count - 1
+        let respond = self.respond
+        lock.unlock()
+        if let respond { return respond(req, index) }
+        return Self.applied(req)
+    }
+
+    static func applied(_ req: Request, identity: String = "not_required") -> (Int, Data) {
+        answer(req, seq: req.seq, identity: identity)
+    }
+
+    static func answer(_ req: Request, seq: Int64, identity: String = "not_required") -> (Int, Data) {
+        if req.path == "devices" {
+            return (202, Data(#"{"identity":"\#(identity)","seq":\#(seq)}"#.utf8))
+        }
+        return (202, Data(#"{"seq":\#(seq)}"#.utf8))
+    }
+
+    /// Polls until at least `count` requests arrived (for retries, which run
+    /// on a timer the idle wait does not cover).
+    func waitFor(count: Int, timeout: TimeInterval = 3) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while requests.count < count, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+}
+
+final class RoutingStubProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        StubServer.server(for: request.url?.host) != nil
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let server = StubServer.server(for: request.url?.host) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost)); return
+        }
+        let body = request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()
+        let (status, data) = server.handle(request, body: body)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private static func read(_ stream: InputStream) -> Data {
+        stream.open(); defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            if n <= 0 { break }
+            data.append(buffer, count: n)
+        }
+        return data
+    }
+}
+
+// MARK: - Test doubles
+
+final class Box<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: T
+    init(_ value: T) { current = value }
+    var value: T {
+        get { lock.lock(); defer { lock.unlock() }; return current }
+        set { lock.lock(); current = newValue; lock.unlock() }
+    }
+    func mutate(_ change: (inout T) -> Void) { lock.lock(); change(&current); lock.unlock() }
+}
+
+final class LogCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(ApptorLogLevel, String)] = []
+
+    var sink: ApptorLogger.Sink {
+        { [self] level, message in lock.lock(); entries.append((level, message)); lock.unlock() }
+    }
+    func messages(_ level: ApptorLogLevel) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return entries.filter { $0.0 == level }.map(\.1)
+    }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return entries.map(\.1) }
+}
+
+final class ManualForeground: ForegroundTrigger, @unchecked Sendable {
+    private let handler = Box<(@Sendable () -> Void)?>(nil)
+    func start(_ onForeground: @escaping @Sendable () -> Void) { handler.value = onForeground }
+    func fire() { handler.value?() }
+}
+
+struct FixedNotificationSettings: NotificationSettingsProvider {
+    let allowed: Box<Bool>
+    func pushAllowed() async -> Bool { allowed.value }
+}
+
+final class InMemoryInputsStore: InputsStore, @unchecked Sendable {
+    let stored = Box(StoredInputs())
+    /// Simulates the file before the first unlock after a reboot.
+    let locked = Box(false)
+    func load() throws -> StoredInputs {
+        if locked.value { throw CocoaError(.fileReadNoPermission) }
+        return stored.value
+    }
+    func save(_ inputs: StoredInputs) {
+        if !locked.value { stored.value = inputs }
+    }
+}
+
+/// Everything one test's SDK runs against. A second `client()` from the
+/// same harness is the same app after a restart.
+final class Harness: @unchecked Sendable {
+    let server: StubServer
+    let secure = InMemorySecureStore()
+    let marker = InMemoryMarkerStore()
+    let inputs = InMemoryInputsStore()
+    let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+    let allowed = Box(true)
+    let apnsEnvironment = Box("sandbox")
+    let foreground = ManualForeground()
+    let logs = LogCapture()
+    let dir = temporaryDirectory()
+
+    init(_ respond: StubServer.Responder? = nil) { server = StubServer(respond) }
+
+    func dependencies() -> ApptorDependencies {
+        let (secure, marker, dir, clock, allowed, env) = (secure, marker, dir, clock, allowed, apnsEnvironment)
+        return ApptorDependencies(
+            makeInstallation: { _ in
+                Installation(store: secure, marker: marker, legacyDefaults: nil, protectedDataAvailable: { true })
+            },
+            queueFileURL: { dir.appendingPathComponent("queue.json") },
+            sessionConfiguration: {
+                let config = APIClient.sessionConfiguration()
+                config.protocolClasses = [RoutingStubProtocol.self]
+                return config
+            },
+            inputs: inputs,
+            notificationSettings: FixedNotificationSettings(allowed: allowed),
+            apnsEnvironment: { env.value },
+            foreground: foreground,
+            clock: { clock.value },
+            deviceInfo: { DeviceInfo(appVersion: "1.2.3", osVersion: "17.4", locale: "en-US", timezone: "Europe/Paris") },
+            logSink: logs.sink,
+            backoff: { _ in 0.01 },
+            sharedStore: { _ in nil }
+        )
+    }
+
+    func client() -> ApptorClient { ApptorClient(dependencies: dependencies()) }
+
+    func options(
+        baseURL: URL?? = .none,
+        authHandler: (@Sendable (String) async -> String?)? = nil
+    ) -> ApptorOptions {
+        ApptorOptions(
+            environment: .production,
+            baseURL: baseURL ?? server.baseURL,
+            authHandler: authHandler,
+            logLevel: .debug
+        )
+    }
+
+    /// An initialized client with a device token.
+    func started(authHandler: (@Sendable (String) async -> String?)? = nil) async -> ApptorClient {
+        let client = client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: options(authHandler: authHandler))
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await client.idle()
+        return client
+    }
+}
+
+// MARK: - Registration
+
+@Suite struct ApptorRegistrationTests {
+    @Test func customerWithAnAuthHandlerSendsTheIdentityHeader() async throws {
+        let h = Harness()
+        let asked = Box<[String]>([])
+        let client = await h.started(authHandler: { id in asked.mutate { $0.append(id) }; return "jwt" })
+        client.setCustomer("C1")
+        await client.idle()
+
+        let last = try #require(h.server.registers.last)
+        #expect(last.header("X-Apptor-Identity") == "jwt")
+        #expect(last.header("Authorization") == nil)
+        #expect(last.header("X-Apptor-App-Key") == "pk.dev.cerule.abc")
+        #expect(last.json["customerId"] as? String == "C1")
+        #expect(asked.value == ["C1"])
+    }
+
+    @Test func withoutAHandlerThereIsNoIdentityHeader() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        let last = try #require(h.server.registers.last)
+        #expect(last.json["customerId"] as? String == "C1")
+        #expect(last.header("X-Apptor-Identity") == nil)
+    }
+
+    @Test func theHandlerIsOnlyCalledWhenACustomerIsSet() async throws {
+        let h = Harness()
+        let asked = Box(0)
+        _ = await h.started(authHandler: { _ in asked.mutate { $0 += 1 }; return "jwt" })
+        #expect(h.server.registers.count == 1)
+        #expect(h.server.registers[0].header("X-Apptor-Identity") == nil)
+        #expect(asked.value == 0)
+    }
+
+    @Test func theFirstRegisterSendsConsentOffUntilItIsSet() async throws {
+        let h = Harness()
+        _ = await h.started()
+        let first = try #require(h.server.registers.first)
+        #expect(first.json["pushConsent"] as? Bool == false)
+    }
+
+    @Test func consentOffAfterOnIsSentWithAHigherSeq() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setPushConsent(true)
+        await client.idle()
+        let on = try #require(h.server.registers.last)
+        #expect(on.json["pushConsent"] as? Bool == true)
+        client.setPushConsent(false)
+        await client.idle()
+        let off = try #require(h.server.registers.last)
+        #expect(off.json["pushConsent"] as? Bool == false)
+        #expect(off.seq > on.seq)
+    }
+
+    @Test func twoIdenticalTokensSendOneRequest() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+    }
+
+    @Test func theTokenIsSentAsLowercaseHex() async throws {
+        let h = Harness()
+        _ = await h.started()
+        let body = try #require(h.server.registers.first).json
+        #expect(body["token"] as? String == "ab01")
+        #expect(body["tokenType"] as? String == "apns")
+        #expect(body["platform"] as? String == "ios")
+        #expect(body["apnsEnvironment"] as? String == "sandbox")
+        #expect(body["sdkVersion"] as? String == ApptorEngine.sdkVersion)
+        #expect(body["appVersion"] as? String == "1.2.3")
+        #expect(body["osVersion"] as? String == "17.4")
+        #expect(body["locale"] as? String == "en-US")
+        #expect(body["timezone"] as? String == "Europe/Paris")
+    }
+
+    @Test func nothingIsSentBeforeThereIsAToken() async throws {
+        let h = Harness()
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.setCustomer("C1")
+        client.setPushConsent(true)
+        await client.idle()
+        #expect(h.server.requests.isEmpty)
+        client.setDeviceToken(Data([0x01]))
+        await client.idle()
+        let body = try #require(h.server.registers.last).json
+        #expect(body["customerId"] as? String == "C1")
+        #expect(body["pushConsent"] as? Bool == true)
+    }
+
+    @Test func osPushAllowedComesFromTheNotificationSettings() async throws {
+        let h = Harness()
+        h.allowed.value = false
+        _ = await h.started()
+        #expect(try #require(h.server.registers.first).json["osPushAllowed"] as? Bool == false)
+    }
+
+    @Test func authorizedProvisionalAndEphemeralCountAsAllowed() {
+        #expect(SystemNotificationSettings.allowed(.authorized))
+        #expect(SystemNotificationSettings.allowed(.provisional))
+        #expect(!SystemNotificationSettings.allowed(.denied))
+        #expect(!SystemNotificationSettings.allowed(.notDetermined))
+        #if os(iOS)
+        #expect(SystemNotificationSettings.allowed(.ephemeral))
+        #endif
+    }
+
+    // MARK: Identity
+
+    @Test func anAnonymousAnswerWithACustomerSetLogsOneWarning() async throws {
+        let h = Harness { req, _ in StubServer.applied(req, identity: "anonymous") }
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.setCustomer("C1")
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+        let warnings = h.logs.messages(.warning).filter { $0.contains("anonymous") }
+        #expect(warnings.count == 1)
+    }
+
+    @Test func anAnonymousAnswerWithoutACustomerLogsNothing() async throws {
+        let h = Harness { req, _ in StubServer.applied(req, identity: "anonymous") }
+        _ = await h.started()
+        #expect(h.logs.messages(.warning).filter { $0.contains("anonymous") }.isEmpty)
+    }
+
+    @Test func theTokenIsFetchedWhenTheRegisterIsSentNotWhenItIsQueued() async throws {
+        let token = Box("jwt-1")
+        // The first attempt is answered 503; the token changes before the retry.
+        let h = Harness { req, index in
+            if req.path == "devices", index == 0 { token.value = "jwt-2"; return (503, Data()) }
+            return StubServer.applied(req)
+        }
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(authHandler: { _ in token.value }))
+        client.setCustomer("C1")
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await h.server.waitFor(count: 2)
+        let registers = h.server.registers
+        #expect(registers.count == 2)
+        #expect(registers.first?.header("X-Apptor-Identity") == "jwt-1")
+        #expect(registers.last?.header("X-Apptor-Identity") == "jwt-2")
+        #expect(registers.first?.seq == registers.last?.seq)
+    }
+
+    @Test func aTokenRefreshWithACustomerSetCallsTheHandler() async throws {
+        let h = Harness()
+        let asked = Box(0)
+        let client = await h.started(authHandler: { _ in asked.mutate { $0 += 1 }; return "jwt" })
+        client.setCustomer("C1")
+        await client.idle()
+        let before = asked.value
+        client.setDeviceToken(Data([0xCD]))
+        await client.idle()
+        #expect(asked.value == before + 1)
+        let last = try #require(h.server.registers.last)
+        #expect(last.json["token"] as? String == "cd")
+        #expect(last.header("X-Apptor-Identity") == "jwt")
+    }
+
+    @Test func theIdentityTokenIsNeverLogged() async throws {
+        let h = Harness { req, _ in StubServer.applied(req, identity: "anonymous") }
+        let client = await h.started(authHandler: { _ in "secret-identity-token" })
+        client.setCustomer("C1")
+        client.logout()
+        await client.idle()
+        #expect(!h.logs.all.contains { $0.contains("secret-identity-token") })
+    }
+
+    // MARK: Logout
+
+    @Test func logoutHitsTheLogoutPathWithTheNextSeqAndClearsTheCustomer() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        let register = try #require(h.server.registers.last)
+        let installationId = try #require(register.json["installationId"] as? String)
+
+        client.logout()
+        await client.idle()
+        let logout = try #require(h.server.logouts.last)
+        #expect(logout.path == "devices/\(installationId)/logout")
+        #expect(logout.seq == register.seq + 1)
+        #expect(logout.json.keys.sorted() == ["seq"])
+        // The device stays registered, without a customer.
+        let after = try #require(h.server.registers.last)
+        #expect(after.seq == register.seq + 2)
+        #expect(after.json["customerId"] == nil)
+    }
+
+    // MARK: Seq resync
+
+    @Test func aStaleRegisterIsResentOnceWithTheResyncedSeq() async throws {
+        // Every register is answered as stale, the resend too: the stored seq
+        // is always 39 above the one sent.
+        let h = Harness { req, _ in StubServer.answer(req, seq: req.seq + 39) }
+        let client = await h.started()
+        let registers = h.server.registers
+        #expect(registers.count == 2) // the original and one resend, never more
+        #expect(registers[0].seq == 1)
+        #expect(registers[1].seq == 41)
+        #expect(registers[1].json["token"] as? String == "ab01")
+
+        // The counter stays resynced for the next write.
+        h.server.setResponder { req, _ in StubServer.applied(req) }
+        client.setPushConsent(true)
+        await client.idle()
+        #expect(h.server.registers.last?.seq == 42)
+    }
+
+    @Test func anEqualAnsweredSeqIsTheAppliedWriteAndIsNotResent() async throws {
+        let h = Harness()
+        _ = await h.started()
+        #expect(h.server.registers.count == 1)
+    }
+
+    @Test func aStaleLogoutIsResentOnceWithTheResyncedSeq() async throws {
+        let h = Harness()
+        let client = await h.started()
+        h.server.setResponder { req, _ in
+            req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 90)
+        }
+        client.logout()
+        await client.idle()
+        let logouts = h.server.logouts
+        #expect(logouts.count == 2)
+        #expect(logouts[0].seq == 2)
+        #expect(logouts[1].seq == 91)
+        // The register that follows a logout is sent after it.
+        #expect((h.server.registers.last?.seq ?? 0) > 91)
+    }
+
+    @Test func aHugeStoredSeqIsNotResyncedPastTheBackendMaximum() async throws {
+        let h = Harness { req, _ in StubServer.answer(req, seq: ApptorEngine.maxSeq) }
+        _ = await h.started()
+        #expect(h.server.registers.count == 1)
+    }
+
+    // MARK: 24 h re-send
+
+    @Test func foregroundResendsAnUnchangedStateAtMostOnceIn24Hours() async throws {
+        let h = Harness()
+        let client = await h.started()
+        #expect(h.server.registers.count == 1)
+
+        h.clock.value = h.clock.value.addingTimeInterval(3600)
+        h.foreground.fire()
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+
+        h.clock.value = h.clock.value.addingTimeInterval(24 * 3600)
+        h.foreground.fire()
+        await client.idle()
+        #expect(h.server.registers.count == 2)
+        #expect(h.server.registers[1].seq > h.server.registers[0].seq)
+
+        h.foreground.fire()
+        await client.idle()
+        #expect(h.server.registers.count == 2)
+    }
+
+    @Test func foregroundResendsWhenThePermissionChanged() async throws {
+        let h = Harness()
+        let client = await h.started()
+        h.allowed.value = false
+        h.foreground.fire()
+        await client.idle()
+        #expect(h.server.registers.count == 2)
+        #expect(h.server.registers.last?.json["osPushAllowed"] as? Bool == false)
+    }
+
+    @Test func initializeAfterARestartResendsOnlyAfter24Hours() async throws {
+        let h = Harness()
+        let first = await h.started()
+        first.setPushConsent(true)
+        await first.idle()
+        #expect(h.server.registers.count == 2)
+
+        h.clock.value = h.clock.value.addingTimeInterval(3600)
+        let second = h.client()
+        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await second.idle()
+        #expect(h.server.registers.count == 2)
+
+        h.clock.value = h.clock.value.addingTimeInterval(24 * 3600)
+        let third = h.client()
+        third.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await third.idle()
+        #expect(h.server.registers.count == 3)
+        // Token and consent were kept across the restarts.
+        let last = try #require(h.server.registers.last).json
+        #expect(last["token"] as? String == "ab01")
+        #expect(last["pushConsent"] as? Bool == true)
+    }
+
+    // MARK: Saved state
+
+    @Test func unreadableSavedStateIsNeverOverwrittenAndIsReadOnceAvailable() async throws {
+        let h = Harness()
+        let first = await h.started()
+        first.setCustomer("C1")
+        first.setPushConsent(true)
+        await first.idle()
+        let sent = h.server.registers.count
+
+        // A relaunch before the first unlock: the saved state cannot be read.
+        h.inputs.locked.value = true
+        let saved = h.inputs.stored.value
+        let second = h.client()
+        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.setDeviceToken(Data([0xEE]))
+        await second.idle()
+        #expect(h.server.registers.count == sent)
+        #expect(h.inputs.stored.value == saved)
+
+        // After the unlock the saved customer and consent are still there.
+        h.inputs.locked.value = false
+        second.setDeviceToken(Data([0xEE]))
+        await second.idle()
+        let last = try #require(h.server.registers.last).json
+        #expect(last["token"] as? String == "ee")
+        #expect(last["customerId"] as? String == "C1")
+        #expect(last["pushConsent"] as? Bool == true)
+    }
+
+    @Test func fileInputsStoreReadsWhatItSavedAndIsExcludedFromBackup() throws {
+        let url = temporaryDirectory().appendingPathComponent(FileInputsStore.fileName)
+        let store = FileInputsStore(url: { url })
+        #expect(try store.load() == StoredInputs()) // no file yet
+        var inputs = StoredInputs()
+        inputs.token = "ab01"
+        inputs.pushConsent = true
+        store.save(inputs)
+        #expect(try store.load() == inputs)
+        #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        try Data("not json".utf8).write(to: url)
+        #expect(try store.load() == StoredInputs()) // corrupt: start over
+    }
+
+    // MARK: Before initialize, and without a base URL
+
+    @Test func callsBeforeInitializeSendNothingAndDoNotThrow() async throws {
+        let h = Harness()
+        let client = h.client()
+        client.setCustomer("C1")
+        client.setPushConsent(true)
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        client.logout()
+        await client.idle()
+        #expect(h.server.requests.isEmpty)
+        #expect(h.logs.messages(.warning).filter { $0.contains("before Apptor.initialize") }.count == 4)
+
+        // The public facade, never initialized in tests, ignores them too.
+        Apptor.setCustomer("C1")
+        Apptor.setPushConsent(true)
+        Apptor.setDeviceToken(Data([0x01]))
+        Apptor.logout()
+    }
+
+    @Test func noBaseURLLogsOneErrorAndSendsNothing() async throws {
+        let h = Harness()
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(baseURL: .some(nil)))
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        client.setCustomer("C1")
+        client.logout()
+        await client.idle()
+        #expect(h.server.requests.isEmpty)
+        #expect(h.logs.messages(.error).count == 1)
+    }
+}
+
+// MARK: - APNs environment
+
+@Suite struct ProvisioningProfileTests {
+    func profile(_ entitlement: String?) -> Data {
+        let value = entitlement.map { "<key>aps-environment</key><string>\($0)</string>" } ?? ""
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>Name</key><string>Example</string>
+        <key>Entitlements</key><dict>\(value)<key>get-task-allow</key><true/></dict>
+        </dict></plist>
+        """
+        // PKCS7 framing around the plist, with bytes that are not UTF-8.
+        return Data([0x30, 0x82, 0x1F, 0xFF, 0xFE, 0x00]) + Data(plist.utf8) + Data([0x00, 0xA0, 0xFF, 0x31])
+    }
+
+    @Test func developmentIsSandbox() {
+        #expect(ProvisioningProfile.apsEnvironment(in: profile("development")) == "development")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("development")) == "sandbox")
+    }
+
+    @Test func productionIsProduction() {
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("production")) == "production")
+    }
+
+    @Test func noProfileIsAnAppStoreBuildAndProduction() {
+        #expect(ProvisioningProfile.apnsEnvironment(profile: nil) == "production")
+    }
+
+    @Test func aProfileWithoutTheEntitlementOrUnreadableIsProduction() {
+        #expect(ProvisioningProfile.apsEnvironment(in: profile(nil)) == nil)
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile(nil)) == "production")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: Data([0x30, 0x82, 0x00])) == "production")
+    }
+}
+
+// MARK: - Notifications and hard rules
+
+@Suite struct ApptorNotificationTests {
+    let ours: [AnyHashable: Any] = [
+        "aps": ["alert": ["title": "Hi", "body": "There"]],
+        "apptor": ["v": 1, "sid": "7c1f4104-0000-4000-8000-000000000001", "did": "5a6a6e4a-0000-4000-8000-000000000002"],
+    ]
+    // Salesforce Marketing Cloud shape.
+    let sfmc: [AnyHashable: Any] = [
+        "aps": ["alert": "Hello"], "_sid": "SFMC", "_m": "MTIzOjExNDow", "_r": "abc", "_mt": "1",
+    ]
+
+    @Test func recognisesOnlyApptorPayloads() {
+        #expect(Apptor.isApptorNotification(ours))
+        #expect(!Apptor.isApptorNotification(sfmc))
+        #expect(!Apptor.isApptorNotification(["apptor": ["v": 2, "sid": "s", "did": "d"]]))
+        #expect(!Apptor.isApptorNotification(["apptor": ["v": 1, "sid": "s"]]))
+        #expect(!Apptor.isApptorNotification([:]))
+    }
+
+    @Test func presentationOptionsAreBannerAndSoundForOursOnly() {
+        #expect(Apptor.presentationOptions(userInfo: ours) == [.banner, .sound])
+        #expect(Apptor.presentationOptions(userInfo: sfmc) == nil)
+    }
+
+    @Test func theSDKNeverRegistersSetsTheDelegateOrSwizzles() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        #expect(!files.isEmpty)
+        let forbidden = [
+            "registerForRemoteNotifications(", ".delegate =", "method_exchangeImplementations",
+            "method_setImplementation", "class_replaceMethod",
+        ]
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for pattern in forbidden {
+                #expect(!text.contains(pattern), "\(file.lastPathComponent) contains \(pattern)")
+            }
+        }
+    }
+}

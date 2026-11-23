@@ -8,11 +8,15 @@ struct RegisterRequest: Codable, Equatable, Sendable {
     var installationId: UUID
     var seq: Int64
     var state: RegistrationState
+    /// Sent again after a stale answer; such a request is never resent again.
+    var isResync: Bool? = nil
 }
 
 struct LogoutRequest: Codable, Equatable, Sendable {
     var installationId: UUID
     var seq: Int64
+    /// Sent again after a stale answer; such a request is never resent again.
+    var isResync: Bool? = nil
 }
 
 enum PushEventType: String, Codable, Sendable {
@@ -36,6 +40,13 @@ enum QueuedRequest: Codable, Equatable, Sendable {
 /// The register answer: `seq` is the device's stored seq after the call.
 struct RegisterResponse: Codable, Equatable, Sendable {
     var identity: String
+    var seq: Int64
+}
+
+/// A device-write answer: register `{ identity, seq }`, logout `{ seq }`.
+/// `seq` is the device's stored seq after the call.
+struct DeviceAnswer: Codable, Equatable, Sendable {
+    var identity: String?
     var seq: Int64
 }
 
@@ -69,6 +80,8 @@ actor RequestQueue {
     static let eventsPerRequest = 50
 
     typealias IdentityProvider = @Sendable (RegisterRequest) async -> String?
+    /// Told about every device write that went through, with its answer.
+    typealias AnswerHandler = @Sendable (QueuedRequest, DeviceAnswer) async -> Void
 
     private struct Entry: Codable, Equatable {
         var id: UUID
@@ -81,6 +94,7 @@ actor RequestQueue {
     private let sender: RequestSender?
     private let identity: IdentityProvider
     private let backoff: @Sendable (Int) -> TimeInterval
+    private let onAnswer: AnswerHandler?
 
     private var entries: [Entry]
     private var flushing = false
@@ -108,12 +122,14 @@ actor RequestQueue {
         fileURL: URL,
         sender: RequestSender? = nil,
         identity: @escaping IdentityProvider = { _ in nil },
-        backoff: @escaping @Sendable (Int) -> TimeInterval = { RequestQueue.defaultBackoff($0) }
+        backoff: @escaping @Sendable (Int) -> TimeInterval = { RequestQueue.defaultBackoff($0) },
+        onAnswer: AnswerHandler? = nil
     ) {
         self.fileURL = fileURL
         self.sender = sender
         self.identity = identity
         self.backoff = backoff
+        self.onAnswer = onAnswer
         self.entries = Self.load(fileURL)
     }
 
@@ -178,6 +194,10 @@ actor RequestQueue {
                 result.registerResponse = try? JSONDecoder().decode(RegisterResponse.self, from: data)
             }
             guard record(answer, for: [entry.id], into: &result) else { return result }
+            if case let .ok(data) = answer, let onAnswer,
+               let decoded = try? JSONDecoder().decode(DeviceAnswer.self, from: data) {
+                await onAnswer(entry.request, decoded)
+            }
         }
 
         while true {
@@ -191,6 +211,11 @@ actor RequestQueue {
             guard record(answer, for: batch.map(\.id), into: &result, count: events.count) else { return result }
         }
         return result
+    }
+
+    /// Starts a flush of whatever an earlier launch left queued.
+    func flushPending() {
+        scheduleFlush()
     }
 
     /// Waits until no automatic flush is running (tests).

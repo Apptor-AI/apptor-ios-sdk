@@ -10,4 +10,12 @@ enum Endpoints {
     static let development: URL? = nil
     static let staging: URL? = nil
     static let production: URL? = nil
+
+    static func url(for environment: ApptorEnvironment) -> URL? {
+        switch environment {
+        case .development: return development
+        case .staging: return staging
+        case .production: return production
+        }
+    }
 }

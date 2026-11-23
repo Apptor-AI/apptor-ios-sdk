@@ -1,0 +1,227 @@
+import Foundation
+import os
+import UserNotifications
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Everything the engine reads from the system, so tests can replace it.
+struct ApptorDependencies: Sendable {
+    /// Gets the App Group (the keychain access group).
+    var makeInstallation: @Sendable (String?) throws -> InstallationProviding
+    var queueFileURL: @Sendable () throws -> URL
+    var sessionConfiguration: @Sendable () -> URLSessionConfiguration
+    var inputs: InputsStore
+    var notificationSettings: NotificationSettingsProvider
+    /// `sandbox` or `production`.
+    var apnsEnvironment: @Sendable () -> String
+    var foreground: ForegroundTrigger
+    var clock: @Sendable () -> Date
+    var deviceInfo: @Sendable () -> DeviceInfo
+    var logSink: ApptorLogger.Sink
+    var backoff: @Sendable (Int) -> TimeInterval
+    var sharedStore: @Sendable (String?) -> SharedStore?
+
+    static func live() -> ApptorDependencies {
+        ApptorDependencies(
+            makeInstallation: { appGroup in
+                Installation(
+                    store: KeychainStore(accessGroup: appGroup),
+                    marker: FileMarkerStore(url: try FileMarkerStore.defaultURL())
+                )
+            },
+            queueFileURL: { try RequestQueue.defaultFileURL() },
+            sessionConfiguration: { APIClient.sessionConfiguration() },
+            inputs: FileInputsStore(),
+            notificationSettings: SystemNotificationSettings(),
+            apnsEnvironment: { ProvisioningProfile.apnsEnvironment(profile: ProvisioningProfile.embedded()) },
+            foreground: SystemForegroundTrigger(),
+            clock: { Date() },
+            deviceInfo: { DeviceInfo.current() },
+            logSink: ApptorLogger.systemSink,
+            backoff: { RequestQueue.defaultBackoff($0) },
+            sharedStore: { SharedStore(appGroup: $0) }
+        )
+    }
+}
+
+protocol InstallationProviding: AnyObject {
+    func id() throws -> UUID
+    func nextSeq() throws -> Int64
+    func nextSeq(after stored: Int64) throws -> Int64
+}
+
+extension Installation: InstallationProviding {}
+
+// MARK: - Logging
+
+struct ApptorLogger: Sendable {
+    typealias Sink = @Sendable (ApptorLogLevel, String) -> Void
+
+    var level: ApptorLogLevel
+    let sink: Sink
+
+    private static let system = Logger(subsystem: "ai.apptor.push", category: "apptor")
+
+    /// Messages are written by the SDK and never carry a token, so they are public.
+    static let systemSink: Sink = { level, message in
+        switch level {
+        case .debug: system.debug("\(message, privacy: .public)")
+        case .info: system.info("\(message, privacy: .public)")
+        case .warning: system.warning("\(message, privacy: .public)")
+        case .error, .none: system.error("\(message, privacy: .public)")
+        }
+    }
+
+    func debug(_ message: @autoclosure () -> String) { write(.debug, message) }
+    func info(_ message: @autoclosure () -> String) { write(.info, message) }
+    func warning(_ message: @autoclosure () -> String) { write(.warning, message) }
+    func error(_ message: @autoclosure () -> String) { write(.error, message) }
+
+    private func write(_ messageLevel: ApptorLogLevel, _ message: () -> String) {
+        guard level != .none, messageLevel >= level else { return }
+        sink(messageLevel, message())
+    }
+}
+
+// MARK: - Notification permission
+
+protocol NotificationSettingsProvider: Sendable {
+    /// Whether iOS lets the app show notifications.
+    func pushAllowed() async -> Bool
+}
+
+/// `UNUserNotificationCenter.current()` traps in a process without an app
+/// bundle (a test runner), so it is only touched here.
+struct SystemNotificationSettings: NotificationSettingsProvider {
+    func pushAllowed() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return Self.allowed(settings.authorizationStatus)
+    }
+
+    static func allowed(_ status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional: return true
+        #if os(iOS)
+        case .ephemeral: return true
+        #endif
+        default: return false
+        }
+    }
+}
+
+// MARK: - App foreground
+
+protocol ForegroundTrigger: Sendable {
+    /// Calls `onForeground` each time the app comes to the foreground.
+    func start(_ onForeground: @escaping @Sendable () -> Void)
+}
+
+final class SystemForegroundTrigger: ForegroundTrigger, @unchecked Sendable {
+    private let lock = NSLock()
+    private var observer: NSObjectProtocol?
+
+    func start(_ onForeground: @escaping @Sendable () -> Void) {
+        #if canImport(UIKit)
+        lock.lock(); defer { lock.unlock() }
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { _ in onForeground() }
+        #endif
+    }
+}
+
+// MARK: - Device facts
+
+struct DeviceInfo: Sendable, Equatable {
+    var appVersion: String
+    var osVersion: String
+    var locale: String
+    var timezone: String
+
+    static func current() -> DeviceInfo {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let os = v.patchVersion == 0
+            ? "\(v.majorVersion).\(v.minorVersion)"
+            : "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        return DeviceInfo(
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            osVersion: os,
+            locale: languageTag(Locale.current.identifier),
+            timezone: TimeZone.current.identifier
+        )
+    }
+
+    /// `en_US@calendar=gregorian` -> `en-US`.
+    static func languageTag(_ identifier: String) -> String {
+        let base = identifier.split(separator: "@", maxSplits: 1).first.map(String.init) ?? identifier
+        return base.replacingOccurrences(of: "_", with: "-")
+    }
+}
+
+// MARK: - What the app told the SDK, kept across launches
+
+/// The app's inputs (token, customer, consent) and what was last sent, so a
+/// relaunch neither forgets the consent nor re-sends an unchanged state
+/// before 24 h.
+struct StoredInputs: Codable, Equatable, Sendable {
+    var token: String?
+    var customerId: String?
+    var pushConsent = false
+    var lastSent: RegistrationState?
+    var lastSentAt: Date?
+    /// The installation `lastSent` was sent for: a new id must register again.
+    var lastSentInstallationId: UUID?
+}
+
+protocol InputsStore: Sendable {
+    /// Empty when nothing was saved (or the save is corrupt); throws when the
+    /// saved state exists but cannot be read now (before the first unlock).
+    func load() throws -> StoredInputs
+    func save(_ inputs: StoredInputs)
+}
+
+/// `Application Support/apptor-state.json`, excluded from backup: a restore
+/// onto another device must not bring this device's token with it.
+final class FileInputsStore: InputsStore, @unchecked Sendable {
+    static let fileName = "apptor-state.json"
+    private static let log = Logger(subsystem: "ai.apptor.push", category: "state")
+
+    private let url: () throws -> URL
+
+    init(url: @escaping () throws -> URL = FileInputsStore.defaultURL) {
+        self.url = url
+    }
+
+    static func defaultURL() throws -> URL {
+        try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent(fileName)
+    }
+
+    func load() throws -> StoredInputs {
+        let url = try url()
+        guard FileManager.default.fileExists(atPath: url.path) else { return StoredInputs() }
+        let data = try Data(contentsOf: url)
+        do {
+            return try JSONDecoder().decode(StoredInputs.self, from: data)
+        } catch {
+            Self.log.error("push state file unreadable, starting over: \(error.localizedDescription, privacy: .public)")
+            return StoredInputs()
+        }
+    }
+
+    func save(_ inputs: StoredInputs) {
+        do {
+            var url = try url()
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(inputs).write(to: url, options: .atomic)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        } catch {
+            Self.log.error("push state not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}

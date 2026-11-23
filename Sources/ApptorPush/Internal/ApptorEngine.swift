@@ -1,0 +1,399 @@
+import Foundation
+
+/// What the static `Apptor` facade calls. Every call becomes a command on one
+/// stream that a single task applies in order, so `setCustomer` followed by
+/// `setPushConsent` is applied in that order although both return at once.
+/// Tests create their own clients with their own dependencies.
+final class ApptorClient: Sendable {
+    enum Command: Sendable {
+        case initialize(appKey: String, options: ApptorOptions)
+        case setCustomer(String)
+        case logout
+        case setPushConsent(Bool)
+        case setDeviceToken(Data)
+        case foreground
+        case answer(QueuedRequest, DeviceAnswer)
+        case barrier(CheckedContinuation<Void, Never>)
+    }
+
+    private let post: @Sendable (Command) -> Void
+    private let engine: ApptorEngine
+    private let counter = Counter()
+
+    init(dependencies: ApptorDependencies) {
+        let (stream, continuation) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
+        let counter = counter
+        let post: @Sendable (Command) -> Void = { command in
+            counter.posted()
+            continuation.yield(command)
+        }
+        let engine = ApptorEngine(dependencies: dependencies, post: post)
+        self.post = post
+        self.engine = engine
+        Task {
+            for await command in stream {
+                await engine.run(command)
+                counter.processed()
+            }
+        }
+    }
+
+    func initialize(appKey: String, options: ApptorOptions) { post(.initialize(appKey: appKey, options: options)) }
+    func setCustomer(_ customerId: String) { post(.setCustomer(customerId)) }
+    func logout() { post(.logout) }
+    func setPushConsent(_ enabled: Bool) { post(.setPushConsent(enabled)) }
+    func setDeviceToken(_ token: Data) { post(.setDeviceToken(token)) }
+
+    /// Returns once every command so far is applied and the queue has nothing
+    /// in flight, including the commands those caused (answers, resends).
+    /// Retries waiting on their backoff timer are not waited for.
+    func idle() async {
+        for _ in 0..<100 {
+            await withCheckedContinuation { post(.barrier($0)) }
+            await engine.waitForQueueIdle()
+            if counter.settled { return }
+            await Task.yield()
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var postedCount = 0
+        private var processedCount = 0
+        func posted() { lock.lock(); postedCount += 1; lock.unlock() }
+        func processed() { lock.lock(); processedCount += 1; lock.unlock() }
+        var settled: Bool { lock.lock(); defer { lock.unlock() }; return postedCount == processedCount }
+    }
+}
+
+/// The SDK's state and rules. Commands arrive one at a time from `ApptorClient`.
+///
+/// - Every change of the registration state enqueues a register with the
+///   next `seq`, but only when it differs from what was last sent. On
+///   initialize and on foreground an unchanged state is re-sent at most once
+///   per 24 h.
+/// - Push consent is off until the app turns it on.
+/// - The identity token is asked for when a register is sent, not when it is
+///   queued, and only when a customer is set. It is never logged.
+/// - Every device-write answer carries the device's stored seq. An answer
+///   above the seq that was sent means the write was stale: the counter jumps
+///   past it and the current state is sent once more. An equal answer is the
+///   applied write (the backend echoes the applied seq).
+actor ApptorEngine {
+    static let sdkVersion = "0.1.0"
+    static let resendInterval: TimeInterval = 24 * 60 * 60
+    static let tokenType = "apns"
+    /// The backend's `Number.MAX_SAFE_INTEGER` limit on `seq`.
+    static let maxSeq: Int64 = 9_007_199_254_740_991
+
+    private struct Running {
+        let appKey: String
+        let baseURL: URL
+        let options: ApptorOptions
+        let installation: InstallationProviding
+        let queue: RequestQueue
+        let apnsEnvironment: String
+    }
+
+    private enum Phase {
+        case notStarted
+        /// Initialize failed (no base URL, no app key): everything is ignored.
+        case disabled
+        case running(Running)
+    }
+
+    private let deps: ApptorDependencies
+    private let post: @Sendable (ApptorClient.Command) -> Void
+    private var log: ApptorLogger
+    private var phase = Phase.notStarted
+    private var inputs = StoredInputs()
+    /// False while the saved state exists but cannot be read (a launch before
+    /// the first unlock). Nothing is saved or sent until it is read, so the
+    /// real state is never overwritten with an empty one.
+    private var inputsLoaded = false
+    private var sharedConfigWritten = false
+
+    init(dependencies: ApptorDependencies, post: @escaping @Sendable (ApptorClient.Command) -> Void) {
+        self.deps = dependencies
+        self.post = post
+        self.log = ApptorLogger(level: .warning, sink: dependencies.logSink)
+    }
+
+    func run(_ command: ApptorClient.Command) async {
+        switch command {
+        case let .initialize(appKey, options): await initialize(appKey: appKey, options: options)
+        case let .setCustomer(id): await setCustomer(id)
+        case .logout: await logout()
+        case let .setPushConsent(enabled): await setPushConsent(enabled)
+        case let .setDeviceToken(token): await setDeviceToken(token)
+        case .foreground: await registerIfNeeded(periodic: true)
+        case let .answer(request, answer): await handle(answer, to: request)
+        case let .barrier(done): done.resume()
+        }
+    }
+
+    func waitForQueueIdle() async {
+        if case let .running(r) = phase { await r.queue.waitForIdle() }
+    }
+
+    // MARK: - Public calls
+
+    private func initialize(appKey: String, options: ApptorOptions) async {
+        guard case .notStarted = phase else {
+            log.warning("Apptor.initialize called again; ignored")
+            return
+        }
+        log.level = options.logLevel
+        let appKey = appKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appKey.isEmpty else {
+            log.error("Apptor.initialize: the app key is empty. Push is off; nothing will be sent.")
+            phase = .disabled
+            return
+        }
+        guard let baseURL = options.baseURL ?? Endpoints.url(for: options.environment) else {
+            log.error("Apptor.initialize: no push API address for the \(options.environment.rawValue) environment; set ApptorOptions.baseURL. Push is off; nothing will be sent.")
+            phase = .disabled
+            return
+        }
+        let installation: InstallationProviding
+        let queueURL: URL
+        do {
+            installation = try deps.makeInstallation(options.appGroup)
+            queueURL = try deps.queueFileURL()
+        } catch {
+            log.error("Apptor.initialize: local storage unavailable (\(error.localizedDescription)). Push is off; nothing will be sent.")
+            phase = .disabled
+            return
+        }
+        let authHandler = options.authHandler
+        let post = post
+        let queue = RequestQueue(
+            fileURL: queueURL,
+            sender: APIClient(baseURL: baseURL, appKey: appKey, configuration: deps.sessionConfiguration()),
+            identity: { request in
+                guard let authHandler, let customer = Self.customer(request.state.customerId) else { return nil }
+                return await authHandler(customer)
+            },
+            backoff: deps.backoff,
+            onAnswer: { request, answer in post(.answer(request, answer)) }
+        )
+        let running = Running(
+            appKey: appKey, baseURL: baseURL, options: options, installation: installation,
+            queue: queue, apnsEnvironment: deps.apnsEnvironment()
+        )
+        phase = .running(running)
+        _ = loadInputs()
+        writeSharedConfig(running)
+        deps.foreground.start { post(.foreground) }
+        #if canImport(UIKit)
+        await queue.flushOnForeground()
+        #endif
+        await queue.flushPending()
+        await registerIfNeeded(periodic: true)
+    }
+
+    private func setCustomer(_ customerId: String) async {
+        guard running("setCustomer") != nil else { return }
+        let trimmed = customerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            log.warning("Apptor.setCustomer: the customer id is empty; ignored (use Apptor.logout to unlink)")
+            return
+        }
+        guard trimmed.utf16.count <= RequestQueue.Limits.customerId else {
+            log.error("Apptor.setCustomer: the customer id is longer than \(RequestQueue.Limits.customerId) characters; ignored")
+            return
+        }
+        inputs.customerId = trimmed
+        deps.inputs.save(inputs)
+        await registerIfNeeded(periodic: false)
+    }
+
+    private func logout() async {
+        guard let r = running("logout") else { return }
+        inputs.customerId = nil
+        deps.inputs.save(inputs)
+        do {
+            let id = try r.installation.id()
+            await r.queue.enqueue(.logout(LogoutRequest(installationId: id, seq: try r.installation.nextSeq())))
+        } catch {
+            log.error("Apptor.logout: the installation id is unavailable (\(error.localizedDescription)); the logout was not sent")
+        }
+        // The backend clears the device on logout; the device stays
+        // registered, now without a customer.
+        await registerIfNeeded(periodic: false)
+    }
+
+    private func setPushConsent(_ enabled: Bool) async {
+        guard running("setPushConsent") != nil else { return }
+        inputs.pushConsent = enabled
+        deps.inputs.save(inputs)
+        await registerIfNeeded(periodic: false)
+    }
+
+    private func setDeviceToken(_ token: Data) async {
+        guard running("setDeviceToken") != nil else { return }
+        guard !token.isEmpty else {
+            log.warning("Apptor.setDeviceToken: the token is empty; ignored")
+            return
+        }
+        inputs.token = token.map { String(format: "%02x", $0) }.joined()
+        deps.inputs.save(inputs)
+        await registerIfNeeded(periodic: false)
+    }
+
+    // MARK: - Registering
+
+    /// The running state, when `call` may change the inputs now.
+    private func running(_ call: String) -> Running? {
+        switch phase {
+        case let .running(r):
+            guard loadInputs() else {
+                log.warning("Apptor.\(call): the saved push state cannot be read yet (device locked since restart); ignored")
+                return nil
+            }
+            return r
+        case .disabled: return nil // the reason was logged once by initialize
+        case .notStarted:
+            log.warning("Apptor.\(call) called before Apptor.initialize; ignored")
+            return nil
+        }
+    }
+
+    private func loadInputs() -> Bool {
+        guard !inputsLoaded else { return true }
+        do {
+            inputs = try deps.inputs.load()
+            inputsLoaded = true
+        } catch {
+            log.debug("saved push state not readable yet: \(error.localizedDescription)")
+        }
+        return inputsLoaded
+    }
+
+    private func currentState(_ r: Running) async -> RegistrationState {
+        let osPushAllowed = await deps.notificationSettings.pushAllowed()
+        let device = deps.deviceInfo()
+        return RegistrationState(
+            token: inputs.token,
+            tokenType: Self.tokenType,
+            apnsEnvironment: r.apnsEnvironment,
+            customerId: inputs.customerId,
+            pushConsent: inputs.pushConsent,
+            osPushAllowed: osPushAllowed,
+            appVersion: device.appVersion,
+            sdkVersion: Self.sdkVersion,
+            osVersion: device.osVersion,
+            locale: device.locale,
+            timezone: device.timezone
+        )
+    }
+
+    /// Registers when the state changed, or (`periodic`) when the last
+    /// register is 24 h old.
+    private func registerIfNeeded(periodic: Bool) async {
+        guard case let .running(r) = phase, loadInputs() else { return }
+        let state = await currentState(r)
+        guard state.token != nil else {
+            log.debug("no device token yet; the register waits for Apptor.setDeviceToken")
+            return
+        }
+        let id: UUID
+        do { id = try r.installation.id() } catch {
+            log.error("the installation id is unavailable (\(error.localizedDescription)); the register is postponed")
+            return
+        }
+        let changed = inputs.lastSentInstallationId != id || state.differsFrom(inputs.lastSent)
+        let due: Bool = {
+            guard periodic else { return false }
+            guard let last = inputs.lastSentAt else { return true }
+            let elapsed = deps.clock().timeIntervalSince(last)
+            // A clock moved back counts as due rather than never.
+            return elapsed >= Self.resendInterval || elapsed < 0
+        }()
+        guard changed || due else { return }
+        await enqueueRegister(r, id: id, state: state, isResync: false) { try r.installation.nextSeq() }
+    }
+
+    private func enqueueRegister(
+        _ r: Running, id: UUID, state: RegistrationState, isResync: Bool, seq nextSeq: () throws -> Int64
+    ) async {
+        let seq: Int64
+        do { seq = try nextSeq() } catch {
+            log.error("the installation seq is unavailable (\(error.localizedDescription)); the register is postponed")
+            return
+        }
+        let request = RegisterRequest(installationId: id, seq: seq, state: state, isResync: isResync ? true : nil)
+        guard await r.queue.enqueue(.register(request)) else { return }
+        inputs.lastSent = state
+        inputs.lastSentAt = deps.clock()
+        inputs.lastSentInstallationId = id
+        deps.inputs.save(inputs)
+        writeSharedConfig(r)
+    }
+
+    // MARK: - Answers
+
+    private func handle(_ answer: DeviceAnswer, to request: QueuedRequest) async {
+        guard case let .running(r) = phase, loadInputs() else { return }
+        switch request {
+        case let .register(sent):
+            if answer.identity == "anonymous", Self.customer(sent.state.customerId) != nil {
+                log.warning("a customer is set but the backend answered identity \"anonymous\": the auth handler returned no identity token, the token expired, or it was signed with a key this app does not know")
+            }
+            guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
+            log.info("register was stale (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq above it")
+            let state = await currentState(r)
+            guard state.token != nil else { return }
+            await enqueueRegister(r, id: sent.installationId, state: state, isResync: true) {
+                try r.installation.nextSeq(after: answer.seq)
+            }
+        case let .logout(sent):
+            guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
+            log.info("logout was stale (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq above it")
+            do {
+                let seq = try r.installation.nextSeq(after: answer.seq)
+                await r.queue.enqueue(.logout(LogoutRequest(installationId: sent.installationId, seq: seq, isResync: true)))
+            } catch {
+                log.error("the installation seq is unavailable (\(error.localizedDescription)); the logout was not sent again")
+                return
+            }
+            // The resent logout replaces any register queued behind it, and
+            // clears the device again: register the current state after it.
+            let state = await currentState(r)
+            guard state.token != nil else { return }
+            await enqueueRegister(r, id: sent.installationId, state: state, isResync: true) {
+                try r.installation.nextSeq()
+            }
+        case .event:
+            return
+        }
+    }
+
+    /// Once per original request, only for this installation, and never past
+    /// the backend's maximum.
+    private func shouldResync(_ stored: Int64, sent: Int64, isResync: Bool?, installation: UUID, _ r: Running) -> Bool {
+        guard stored > sent, isResync != true else { return false }
+        guard (try? r.installation.id()) == installation else { return false }
+        guard stored < Self.maxSeq else {
+            log.error("the backend's seq for this device is at its maximum; the write was not sent again")
+            return false
+        }
+        return true
+    }
+
+    // MARK: - Helpers
+
+    private static func customer(_ id: String?) -> String? {
+        guard let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    /// What the notification service extension needs, written once per launch
+    /// when the installation id is readable.
+    private func writeSharedConfig(_ r: Running) {
+        guard !sharedConfigWritten, let shared = deps.sharedStore(r.options.appGroup) else { return }
+        guard let id = try? r.installation.id() else { return }
+        shared.write(appKey: r.appKey, baseURL: r.baseURL, installationId: id)
+        sharedConfigWritten = true
+    }
+}

@@ -24,6 +24,15 @@ import Testing
         #expect(try again.id() == first)
     }
 
+    @Test func nextSeqAfterAStoredSeqJumpsAboveIt() throws {
+        let installation = installation()
+        #expect(try installation.nextSeq() == 1)
+        #expect(try installation.nextSeq(after: 10) == 11)
+        // Never goes down: a stored seq below the local one is ignored.
+        #expect(try installation.nextSeq(after: 2) == 12)
+        #expect(try self.installation().nextSeq() == 13)
+    }
+
     @Test func idIsNewAfterTheKeychainItemIsDeleted() throws {
         let first = try installation().id()
         try store.remove(Installation.keychainKey)
