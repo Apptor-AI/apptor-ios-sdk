@@ -1,0 +1,195 @@
+import Foundation
+import Testing
+@testable import ApptorPush
+
+@Suite struct RequestQueueTests {
+    let dir = temporaryDirectory()
+    var file: URL { dir.appendingPathComponent(RequestQueue.fileName) }
+    let installationId = UUID()
+
+    func register(seq: Int64, appVersion: String) -> QueuedRequest {
+        .register(RegisterRequest(installationId: installationId, seq: seq, state: sampleState(appVersion: appVersion)))
+    }
+
+    func event(_ n: Int) -> QueuedRequest {
+        .event(PushEvent(
+            installationId: installationId,
+            type: .received,
+            deliveryId: UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!,
+            at: Date(timeIntervalSince1970: 1_700_000_000 + Double(n))
+        ))
+    }
+
+    @Test func registersCollapseToTheNewest() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 2, appVersion: "2"))
+        await queue.enqueue(register(seq: 3, appVersion: "3"))
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        #expect(await queue.pending.count == 1)
+
+        let sender = FakeSender()
+        let result = await queue.flush(using: sender)
+        let posts = await sender.posts
+        #expect(posts.count == 1)
+        #expect(posts[0].path == "devices")
+        #expect(posts[0].json["seq"] as? Int == 3)
+        #expect(posts[0].json["appVersion"] as? String == "3")
+        #expect(result.sent == 1)
+        #expect(await queue.pending.isEmpty)
+    }
+
+    @Test func registerBodyMatchesTheContract() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 7, appVersion: "1.2.3"))
+        let sender = FakeSender()
+        _ = await queue.flush(using: sender, identity: { _ in "jwt-token" })
+        let post = try #require(await sender.posts.first)
+        #expect(post.identity == "jwt-token")
+        #expect(post.json as NSDictionary == [
+            "installationId": installationId.uuidString.lowercased(),
+            "seq": 7,
+            "platform": "ios",
+            "token": "ab01",
+            "tokenType": "apns",
+            "apnsEnvironment": "sandbox",
+            "customerId": "cust-1",
+            "pushConsent": true,
+            "osPushAllowed": true,
+            "appVersion": "1.2.3",
+            "sdkVersion": "0.1.0",
+            "osVersion": "17.0",
+            "locale": "en-US",
+            "timezone": "Europe/Paris",
+        ] as NSDictionary)
+    }
+
+    @Test func registerWithoutCustomerOmitsIt() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: 1, state: sampleState(customerId: nil))))
+        let sender = FakeSender()
+        _ = await queue.flush(using: sender)
+        let post = try #require(await sender.posts.first)
+        #expect(post.json["customerId"] == nil)
+        #expect(post.identity == nil)
+    }
+
+    @Test func logoutAndEventsUseTheirPaths() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(.logout(LogoutRequest(installationId: installationId, seq: 4)))
+        await queue.enqueue(event(1))
+        let sender = FakeSender()
+        _ = await queue.flush(using: sender)
+        let posts = await sender.posts
+        #expect(posts.map(\.path) == ["devices/\(installationId.uuidString.lowercased())/logout", "events"])
+        #expect(posts[0].json as NSDictionary == ["seq": 4] as NSDictionary)
+        let events = try #require(posts[1].json["events"] as? [[String: Any]])
+        #expect(events.count == 1)
+        #expect(events[0]["type"] as? String == "received")
+        #expect(events[0]["installationId"] as? String == installationId.uuidString.lowercased())
+        #expect(events[0]["deliveryId"] as? String == "00000000-0000-0000-0000-000000000001")
+        #expect(events[0]["at"] as? String == "2023-11-14T22:13:21.000Z")
+    }
+
+    @Test func retryKeepsTheRequest() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        let result = await queue.flush(using: FakeSender(answers: [.retry]))
+        #expect(result.retryLater)
+        #expect(await queue.pending.count == 1)
+        // and it is still there after a restart
+        #expect(await RequestQueue(fileURL: file).pending.count == 1)
+    }
+
+    @Test func dropRemovesTheRequest() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        let result = await queue.flush(using: FakeSender(answers: [.drop]))
+        #expect(result.dropped == 1)
+        #expect(result.retryLater == false)
+        #expect(await queue.pending.isEmpty)
+        #expect(await RequestQueue(fileURL: file).pending.isEmpty)
+    }
+
+    @Test func retryStopsTheFlushAndKeepsWhatFollows() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        await queue.enqueue(event(1))
+        let sender = FakeSender(answers: [.retry])
+        _ = await queue.flush(using: sender)
+        #expect(await sender.posts.count == 1)
+        #expect(await queue.pending.count == 2)
+    }
+
+    @Test func eventsKeepTheNewest500InOrder() async throws {
+        let queue = RequestQueue(fileURL: file)
+        for n in 0..<600 { await queue.enqueue(event(n)) }
+        let pending = await queue.pending
+        #expect(pending.count == 500)
+        #expect(pending.first == event(100))
+        #expect(pending.last == event(599))
+
+        let sender = FakeSender()
+        let result = await queue.flush(using: sender)
+        let posts = await sender.posts
+        #expect(posts.count == 10)
+        #expect(posts.allSatisfy { ($0.json["events"] as? [Any])?.count == 50 })
+        let firstIds = (posts[0].json["events"] as? [[String: Any]])?.first?["deliveryId"] as? String
+        #expect(firstIds == "00000000-0000-0000-0000-000000000100")
+        #expect(result.sent == 500)
+    }
+
+    @Test func registerAnswerIsReturned() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 5, appVersion: "1"))
+        let answer = Data(#"{"identity":"verified","seq":9}"#.utf8)
+        let result = await queue.flush(using: FakeSender(answers: [.ok(answer)]))
+        #expect(result.registerResponse == RegisterResponse(identity: "verified", seq: 9))
+    }
+
+    @Test func queueFileIsPersistedAndExcludedFromBackup() async throws {
+        let queue = RequestQueue(fileURL: file)
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        await queue.enqueue(event(1))
+        let values = try file.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(values.isExcludedFromBackup == true)
+        #expect(await RequestQueue(fileURL: file).pending == [register(seq: 1, appVersion: "1"), event(1)])
+    }
+
+    @Test func enqueueFlushesWhenASenderIsAttached() async throws {
+        let sender = FakeSender()
+        let queue = RequestQueue(fileURL: file, sender: sender)
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        await queue.waitForIdle()
+        #expect(await sender.posts.count == 1)
+        #expect(await queue.pending.isEmpty)
+    }
+
+    @Test func autoFlushRetriesWithBackoff() async throws {
+        let sender = FakeSender(answers: [.retry, .retry])
+        let delays = DelayRecorder()
+        let queue = RequestQueue(fileURL: file, sender: sender, backoff: { attempt in
+            delays.record(attempt)
+            return 0.01
+        })
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        for _ in 0..<200 where await !queue.pending.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await sender.posts.count == 3)
+        #expect(await queue.pending.isEmpty)
+        #expect(delays.attempts == [1, 2])
+    }
+
+    @Test func defaultBackoffStartsAt30sAndIsCapped() {
+        #expect(RequestQueue.defaultBackoff(1) == 30)
+        #expect(RequestQueue.defaultBackoff(2) == 60)
+        #expect(RequestQueue.defaultBackoff(30) == 3600)
+    }
+}
+
+final class DelayRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Int] = []
+    func record(_ attempt: Int) { lock.lock(); values.append(attempt); lock.unlock() }
+    var attempts: [Int] { lock.lock(); defer { lock.unlock() }; return values }
+}

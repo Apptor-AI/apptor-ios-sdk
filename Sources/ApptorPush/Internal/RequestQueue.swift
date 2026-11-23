@@ -1,0 +1,414 @@
+import Foundation
+import os
+#if canImport(UIKit)
+import UIKit
+#endif
+
+struct RegisterRequest: Codable, Equatable, Sendable {
+    var installationId: UUID
+    var seq: Int64
+    var state: RegistrationState
+}
+
+struct LogoutRequest: Codable, Equatable, Sendable {
+    var installationId: UUID
+    var seq: Int64
+}
+
+enum PushEventType: String, Codable, Sendable {
+    case received, opened, dismissed
+}
+
+/// One receipt or tap. `at` is the phone's clock.
+struct PushEvent: Codable, Equatable, Sendable {
+    var installationId: UUID
+    var type: PushEventType
+    var deliveryId: UUID
+    var at: Date
+}
+
+enum QueuedRequest: Codable, Equatable, Sendable {
+    case register(RegisterRequest)
+    case logout(LogoutRequest)
+    case event(PushEvent)
+}
+
+/// The register answer: `seq` is the device's stored seq after the call.
+struct RegisterResponse: Codable, Equatable, Sendable {
+    var identity: String
+    var seq: Int64
+}
+
+struct FlushResult: Equatable, Sendable {
+    var sent = 0
+    var dropped = 0
+    /// A request answered Retry; it and everything after it are still queued.
+    var retryLater = false
+    /// The answer to the last register that went through.
+    var registerResponse: RegisterResponse?
+}
+
+/// The offline queue of device writes and events, persisted as JSON so
+/// nothing is lost when the app is killed or offline.
+///
+/// - A register replaces every queued register of the same installation, and
+///   only the newest (highest `seq`) is kept. A logout likewise replaces older
+///   device writes of its installation. The backend orders writes by `seq`
+///   and ignores stale ones, so sending them would only waste requests.
+/// - Events are kept in order, at most `maxEvents`; the oldest are dropped
+///   first. They go out in batches of at most `eventsPerRequest`.
+/// - A flush sends device writes (by `seq`) and then events. Ok and Drop
+///   remove the request; Retry stops the flush and keeps the rest.
+///
+/// With a sender attached, every enqueue starts a flush, and a Retry
+/// schedules another one after an exponential backoff from 30 s.
+actor RequestQueue {
+    static let fileName = "apptor-queue.json"
+    static let maxEvents = 500
+    /// Backend `PUSH_SDK_MAX_EVENTS`.
+    static let eventsPerRequest = 50
+
+    typealias IdentityProvider = @Sendable (RegisterRequest) async -> String?
+
+    private struct Entry: Codable, Equatable {
+        var id: UUID
+        var request: QueuedRequest
+    }
+
+    private static let log = Logger(subsystem: "ai.apptor.push", category: "queue")
+
+    private let fileURL: URL
+    private let sender: RequestSender?
+    private let identity: IdentityProvider
+    private let backoff: @Sendable (Int) -> TimeInterval
+
+    private var entries: [Entry]
+    private var flushing = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var autoTask: Task<Void, Never>?
+    private var flushRequested = false
+    private var retryTask: Task<Void, Never>?
+    private var retryAttempt = 0
+    private var foregroundObserver: NSObjectProtocol?
+
+    /// `Application Support/apptor-queue.json`.
+    static func defaultFileURL() throws -> URL {
+        let dir = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        return dir.appendingPathComponent(fileName)
+    }
+
+    /// 30 s, doubling, at most an hour. `attempt` starts at 1.
+    static func defaultBackoff(_ attempt: Int) -> TimeInterval {
+        min(30 * pow(2, Double(max(attempt, 1) - 1)), 3600)
+    }
+
+    init(
+        fileURL: URL,
+        sender: RequestSender? = nil,
+        identity: @escaping IdentityProvider = { _ in nil },
+        backoff: @escaping @Sendable (Int) -> TimeInterval = { RequestQueue.defaultBackoff($0) }
+    ) {
+        self.fileURL = fileURL
+        self.sender = sender
+        self.identity = identity
+        self.backoff = backoff
+        self.entries = Self.load(fileURL)
+    }
+
+    var pending: [QueuedRequest] { entries.map(\.request) }
+
+    func enqueue(_ request: QueuedRequest) {
+        switch request {
+        case let .register(new):
+            if entries.contains(where: { Self.deviceWrite($0.request, of: new.installationId).map { $0 >= new.seq } ?? false }) {
+                return // a newer device write is already queued
+            }
+            entries.removeAll { Self.isRegister($0.request, of: new.installationId) }
+        case let .logout(new):
+            if entries.contains(where: { Self.isLogout($0.request, of: new.installationId, seqAtLeast: new.seq) }) {
+                return
+            }
+            entries.removeAll { Self.deviceWrite($0.request, of: new.installationId).map { $0 < new.seq } ?? false }
+        case .event:
+            break
+        }
+        entries.append(Entry(id: UUID(), request: request))
+        trimEvents()
+        persist()
+        scheduleFlush()
+    }
+
+    /// Sends what is queued, in order, until done or a Retry.
+    func flush(using sender: RequestSender, identity: IdentityProvider? = nil) async -> FlushResult {
+        await acquire()
+        defer { release() }
+        let identity = identity ?? self.identity
+        var result = FlushResult()
+
+        let deviceWrites = entries
+            .filter { if case .event = $0.request { return false } else { return true } }
+            .sorted { Self.seq($0.request) < Self.seq($1.request) }
+        for entry in deviceWrites where entries.contains(where: { $0.id == entry.id }) {
+            let (path, body, token): (String, Data, String?)
+            switch entry.request {
+            case let .register(request):
+                (path, body, token) = ("devices", Self.registerBody(request), await identity(request))
+            case let .logout(request):
+                (path, body, token) = ("devices/\(request.installationId.uuidString.lowercased())/logout", Self.logoutBody(request), nil)
+            case .event:
+                continue
+            }
+            let answer = await sender.post(path, body: body, identity: token)
+            if case let .ok(data) = answer, case .register = entry.request {
+                result.registerResponse = try? JSONDecoder().decode(RegisterResponse.self, from: data)
+            }
+            guard record(answer, for: [entry.id], into: &result) else { return result }
+        }
+
+        while true {
+            let batch = Array(entries.filter { if case .event = $0.request { return true } else { return false } }
+                .prefix(Self.eventsPerRequest))
+            guard !batch.isEmpty else { break }
+            let events = batch.compactMap { entry -> PushEvent? in
+                if case let .event(event) = entry.request { return event } else { return nil }
+            }
+            let answer = await sender.post("events", body: Self.eventsBody(events), identity: nil)
+            guard record(answer, for: batch.map(\.id), into: &result, count: events.count) else { return result }
+        }
+        return result
+    }
+
+    /// Waits until no automatic flush is running (tests).
+    func waitForIdle() async {
+        while let task = autoTask { await task.value }
+    }
+
+    // MARK: - Automatic flushing
+
+    private func scheduleFlush() {
+        guard sender != nil, !entries.isEmpty else { return }
+        guard autoTask == nil else { flushRequested = true; return }
+        autoTask = Task { await self.autoFlush() }
+    }
+
+    private func autoFlush() async {
+        guard let sender else { return }
+        repeat {
+            flushRequested = false
+            let result = await flush(using: sender)
+            if result.retryLater {
+                scheduleRetry()
+                break
+            }
+            retryAttempt = 0
+        } while flushRequested && !entries.isEmpty
+        autoTask = nil
+    }
+
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        retryAttempt += 1
+        let delay = backoff(retryAttempt)
+        retryTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
+            self.retryFired()
+        }
+    }
+
+    private func retryFired() {
+        retryTask = nil
+        scheduleFlush()
+    }
+
+    #if canImport(UIKit)
+    /// Flushes whenever the app comes to the foreground.
+    func flushOnForeground() {
+        guard foregroundObserver == nil else { return }
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            Task { await self?.scheduleFlush() }
+        }
+    }
+    #endif
+
+    // MARK: - Flush bookkeeping
+
+    private func acquire() async {
+        while flushing {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        flushing = true
+    }
+
+    private func release() {
+        flushing = false
+        let pending = waiters
+        waiters = []
+        pending.forEach { $0.resume() }
+    }
+
+    /// Applies one answer. Returns false when the flush must stop.
+    private func record(_ answer: APIResult, for ids: [UUID], into result: inout FlushResult, count: Int = 1) -> Bool {
+        switch answer {
+        case .ok:
+            result.sent += count
+        case .drop:
+            result.dropped += count
+            Self.log.error("push request dropped by the server (400/401/413)")
+        case .retry:
+            result.retryLater = true
+            return false
+        }
+        let done = Set(ids)
+        entries.removeAll { done.contains($0.id) }
+        persist()
+        return true
+    }
+
+    private func trimEvents() {
+        var excess = entries.filter { if case .event = $0.request { return true } else { return false } }.count - Self.maxEvents
+        guard excess > 0 else { return }
+        entries.removeAll { entry in
+            guard excess > 0, case .event = entry.request else { return false }
+            excess -= 1
+            return true
+        }
+    }
+
+    // MARK: - Matching
+
+    /// The seq of a register or logout of `installationId`, else nil.
+    private static func deviceWrite(_ request: QueuedRequest, of installationId: UUID) -> Int64? {
+        switch request {
+        case let .register(r) where r.installationId == installationId: return r.seq
+        case let .logout(l) where l.installationId == installationId: return l.seq
+        default: return nil
+        }
+    }
+
+    private static func isRegister(_ request: QueuedRequest, of installationId: UUID) -> Bool {
+        if case let .register(r) = request { return r.installationId == installationId }
+        return false
+    }
+
+    private static func isLogout(_ request: QueuedRequest, of installationId: UUID, seqAtLeast seq: Int64) -> Bool {
+        if case let .logout(l) = request { return l.installationId == installationId && l.seq >= seq }
+        return false
+    }
+
+    private static func seq(_ request: QueuedRequest) -> Int64 {
+        switch request {
+        case let .register(r): return r.seq
+        case let .logout(l): return l.seq
+        case .event: return .max
+        }
+    }
+
+    // MARK: - Bodies (exactly the backend DTOs; an unknown field is a 400)
+
+    private struct RegisterBody: Encodable {
+        let installationId: String
+        let seq: Int64
+        let platform = "ios"
+        let token: String?
+        let tokenType: String?
+        let apnsEnvironment: String?
+        let customerId: String?
+        let osPushAllowed: Bool
+        let pushConsent: Bool
+        let appVersion: String
+        let sdkVersion: String
+        let osVersion: String
+        let locale: String
+        let timezone: String
+    }
+
+    private struct LogoutBody: Encodable { let seq: Int64 }
+
+    private struct EventBody: Encodable {
+        let installationId: String
+        let type: String
+        let deliveryId: String
+        let at: Date
+    }
+
+    private struct EventsBody: Encodable { let events: [EventBody] }
+
+    static func registerBody(_ request: RegisterRequest) -> Data {
+        let s = request.state
+        let customer = s.customerId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return encode(RegisterBody(
+            installationId: request.installationId.uuidString.lowercased(),
+            seq: request.seq,
+            token: s.token,
+            tokenType: s.tokenType,
+            apnsEnvironment: s.apnsEnvironment,
+            customerId: customer?.isEmpty == false ? customer : nil,
+            osPushAllowed: s.osPushAllowed,
+            pushConsent: s.pushConsent,
+            appVersion: s.appVersion,
+            sdkVersion: s.sdkVersion,
+            osVersion: s.osVersion,
+            locale: s.locale,
+            timezone: s.timezone
+        ))
+    }
+
+    static func logoutBody(_ request: LogoutRequest) -> Data {
+        encode(LogoutBody(seq: request.seq))
+    }
+
+    static func eventsBody(_ events: [PushEvent]) -> Data {
+        encode(EventsBody(events: events.map {
+            EventBody(
+                installationId: $0.installationId.uuidString.lowercased(),
+                type: $0.type.rawValue,
+                deliveryId: $0.deliveryId.uuidString.lowercased(),
+                at: $0.at
+            )
+        }))
+    }
+
+    private static func encode<T: Encodable>(_ value: T) -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var container = encoder.singleValueContainer()
+            try container.encode(formatter.string(from: date))
+        }
+        // These types always encode; a failure here is a programming error.
+        return (try? encoder.encode(value)) ?? Data("{}".utf8)
+    }
+
+    // MARK: - Persistence
+
+    private static func load(_ url: URL) -> [Entry] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        do {
+            return try JSONDecoder().decode([Entry].self, from: data)
+        } catch {
+            log.error("push queue file unreadable, starting empty: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    private func persist() {
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try JSONEncoder().encode(entries).write(to: fileURL, options: .atomic)
+            // An atomic write replaces the file, so set this after every write.
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var url = fileURL
+            try url.setResourceValues(values)
+        } catch {
+            Self.log.error("push queue not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
