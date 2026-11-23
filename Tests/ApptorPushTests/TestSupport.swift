@@ -1,5 +1,6 @@
 import Foundation
 @testable import ApptorPush
+@testable import ApptorPushCore
 
 /// In-memory stand-in for the keychain. `locked` simulates the keychain
 /// before the first unlock after a reboot (errSecInteractionNotAllowed).

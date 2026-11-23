@@ -1,6 +1,6 @@
 import Foundation
 
-enum APIResult: Equatable, Sendable {
+package enum APIResult: Equatable, Sendable {
     /// 2xx, with the response body.
     case ok(Data)
     /// Network error, 429, 5xx or any other unexpected answer: keep and retry.
@@ -10,22 +10,22 @@ enum APIResult: Equatable, Sendable {
 }
 
 /// What the request queue sends through. `APIClient` in the app; a fake in tests.
-protocol RequestSender: Sendable {
+package protocol RequestSender: Sendable {
     func post(_ path: String, body: Data, identity: String?) async -> APIResult
 }
 
 /// Posts JSON to the public push API. `path` is relative to `baseURL`,
 /// which already ends in the `push/v1` prefix.
-final class APIClient: RequestSender, @unchecked Sendable {
-    static let timeout: TimeInterval = 15
-    static let appKeyHeader = "X-Apptor-App-Key"
-    static let identityHeader = "X-Apptor-Identity"
+package final class APIClient: RequestSender, @unchecked Sendable {
+    package static let timeout: TimeInterval = 15
+    package static let appKeyHeader = "X-Apptor-App-Key"
+    package static let identityHeader = "X-Apptor-Identity"
 
     private let baseURL: URL
     private let appKey: String
     private let session: URLSession
 
-    static func sessionConfiguration() -> URLSessionConfiguration {
+    package static func sessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout * 2
@@ -36,13 +36,13 @@ final class APIClient: RequestSender, @unchecked Sendable {
         return config
     }
 
-    init(baseURL: URL, appKey: String, configuration: URLSessionConfiguration = APIClient.sessionConfiguration()) {
+    package init(baseURL: URL, appKey: String, configuration: URLSessionConfiguration = APIClient.sessionConfiguration()) {
         self.baseURL = baseURL
         self.appKey = appKey
         self.session = URLSession(configuration: configuration)
     }
 
-    func post(_ path: String, body: Data, identity: String?) async -> APIResult {
+    package func post(_ path: String, body: Data, identity: String?) async -> APIResult {
         var request = URLRequest(url: baseURL.appendingPathComponent(path), timeoutInterval: Self.timeout)
         request.httpMethod = "POST"
         request.httpBody = body
@@ -61,7 +61,7 @@ final class APIClient: RequestSender, @unchecked Sendable {
         }
     }
 
-    static func result(status: Int, body: Data) -> APIResult {
+    package static func result(status: Int, body: Data) -> APIResult {
         switch status {
         case 200..<300: return .ok(body)
         case 400, 401, 413: return .drop

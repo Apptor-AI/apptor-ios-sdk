@@ -1,3 +1,4 @@
+import ApptorPushCore
 import Foundation
 
 /// What the static `Apptor` facade calls. Every call becomes a command on one
@@ -12,6 +13,8 @@ final class ApptorClient: Sendable {
         case setPushConsent(Bool)
         case setDeviceToken(Data)
         case foreground
+        /// A tap on an Apptor notification.
+        case opened(deliveryId: UUID)
         /// The queue is about to send: a good moment for a pending logout.
         case flushing
         case answer(QueuedRequest, DeviceAnswer)
@@ -21,6 +24,10 @@ final class ApptorClient: Sendable {
     private let post: @Sendable (Command) -> Void
     private let engine: ApptorEngine
     private let counter = Counter()
+    private let urlOpener: URLOpener
+    /// Set synchronously by `initialize`, so a tap handled right after it
+    /// already asks the app's handler.
+    private let urlHandler = Locked<(@Sendable (URL) -> Bool)?>(nil)
 
     init(dependencies: ApptorDependencies) {
         let (stream, continuation) = AsyncStream<Command>.makeStream(bufferingPolicy: .unbounded)
@@ -32,6 +39,7 @@ final class ApptorClient: Sendable {
         let engine = ApptorEngine(dependencies: dependencies, post: post)
         self.post = post
         self.engine = engine
+        self.urlOpener = dependencies.urlOpener
         Task {
             for await command in stream {
                 await engine.run(command)
@@ -40,11 +48,32 @@ final class ApptorClient: Sendable {
         }
     }
 
-    func initialize(appKey: String, options: ApptorOptions) { post(.initialize(appKey: appKey, options: options)) }
+    func initialize(appKey: String, options: ApptorOptions) {
+        urlHandler.set(options.urlHandler, ifUnset: true)
+        post(.initialize(appKey: appKey, options: options))
+    }
     func setCustomer(_ customerId: String) { post(.setCustomer(customerId)) }
     func logout() { post(.logout) }
     func setPushConsent(_ enabled: Bool) { post(.setPushConsent(enabled)) }
     func setDeviceToken(_ token: Data) { post(.setDeviceToken(token)) }
+
+    /// A notification tap. False when the notification is not Apptor's.
+    /// Otherwise queues `opened`, then gives the link to the app's
+    /// `urlHandler`; only when there is none, or it returns false, the SDK
+    /// opens the link itself, and only an `http` or `https` one.
+    func handleNotificationResponse(userInfo: [AnyHashable: Any]) -> Bool {
+        guard let payload = PushPayload(userInfo: userInfo) else { return false }
+        if let deliveryId = payload.deliveryUUID {
+            post(.opened(deliveryId: deliveryId))
+        }
+        if let link = payload.link {
+            let handled = urlHandler.value?(link) ?? false
+            if !handled, let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                urlOpener.open(link)
+            }
+        }
+        return true
+    }
 
     /// Hands the engine an answer as if the queue had received it (tests:
     /// a late answer to a request that was in flight).
@@ -59,6 +88,21 @@ final class ApptorClient: Sendable {
             await engine.waitForQueueIdle()
             if counter.settled { return }
             await Task.yield()
+        }
+    }
+
+    final class Locked<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: T
+        private var isSet = false
+        init(_ value: T) { current = value }
+        var value: T { lock.lock(); defer { lock.unlock() }; return current }
+        /// Only the first initialize counts, as in the engine.
+        func set(_ value: T, ifUnset: Bool) {
+            lock.lock(); defer { lock.unlock() }
+            guard !(ifUnset && isSet) else { return }
+            current = value
+            isSet = true
         }
     }
 
@@ -134,7 +178,10 @@ actor ApptorEngine {
         case .logout: await logout()
         case let .setPushConsent(enabled): await setPushConsent(enabled)
         case let .setDeviceToken(token): await setDeviceToken(token)
-        case .foreground: await registerIfNeeded(periodic: true)
+        case .foreground:
+            if case let .running(r) = phase { await sendSavedEvents(r) }
+            await registerIfNeeded(periodic: true)
+        case let .opened(deliveryId): await opened(deliveryId)
         case .flushing: if case let .running(r) = phase { await sendPendingLogout(r) }
         case let .answer(request, answer): await handle(answer, to: request)
         case let .barrier(done): done.resume()
@@ -205,7 +252,31 @@ actor ApptorEngine {
         await queue.flushOnForeground()
         #endif
         await queue.flushPending()
+        await sendSavedEvents(running)
         await registerIfNeeded(periodic: true)
+    }
+
+    /// Queues `opened` for a tap.
+    private func opened(_ deliveryId: UUID) async {
+        guard let r = started("handleNotificationResponse") else { return }
+        let id: UUID
+        do { id = try r.installation.id() } catch {
+            log.error("the installation id is unavailable (\(error.localizedDescription)); the tap is not reported")
+            return
+        }
+        await r.queue.enqueue(.event(PushEvent(installationId: id, type: .opened, deliveryId: deliveryId, at: deps.clock())))
+    }
+
+    /// Moves what the notification service extension could not send from
+    /// the App Group into the queue.
+    private func sendSavedEvents(_ r: Running) async {
+        guard let store = deps.pendingEvents(r.options.appGroup) else { return }
+        let saved = store.load()
+        guard !saved.isEmpty else { return }
+        for event in saved {
+            await r.queue.enqueue(.event(event))
+        }
+        store.remove(saved)
     }
 
     private func setCustomer(_ customerId: String) async {
@@ -455,45 +526,7 @@ actor ApptorEngine {
     static func identityToken(
         _ handler: @escaping @Sendable (String) async -> String?, customer: String, timeout: TimeInterval
     ) async -> String? {
-        let gate = OnceGate<String?>()
-        return await withCheckedContinuation { continuation in
-            gate.set(continuation)
-            let work = Task { gate.resume(await handler(customer)) }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
-                gate.resume(nil)
-                work.cancel()
-            }
-        }
-    }
-
-    /// Resumes a continuation once; later results are dropped.
-    private final class OnceGate<T>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<T, Never>?
-        private var result: T?
-        private var done = false
-
-        func set(_ continuation: CheckedContinuation<T, Never>) {
-            lock.lock()
-            if done, let result { lock.unlock(); continuation.resume(returning: result); return }
-            self.continuation = continuation
-            lock.unlock()
-        }
-
-        func resume(_ value: T) {
-            lock.lock()
-            guard !done else { lock.unlock(); return }
-            done = true
-            if let continuation {
-                self.continuation = nil
-                lock.unlock()
-                continuation.resume(returning: value)
-            } else {
-                result = value
-                lock.unlock()
-            }
-        }
+        await withTimeout(timeout) { await handler(customer) }
     }
 
     private static func customer(_ id: String?) -> String? {

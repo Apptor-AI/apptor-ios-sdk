@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ApptorPush
+@testable import ApptorPushCore
 
 /// Answers every request from `StubProtocol.handler`.
 final class StubProtocol: URLProtocol {

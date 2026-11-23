@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ApptorPush
+@testable import ApptorPushCore
 
 @Suite struct RequestQueueTests {
     let dir = temporaryDirectory()

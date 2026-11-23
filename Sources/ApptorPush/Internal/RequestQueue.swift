@@ -1,3 +1,4 @@
+import ApptorPushCore
 import Foundation
 import os
 #if canImport(UIKit)
@@ -17,18 +18,6 @@ struct LogoutRequest: Codable, Equatable, Sendable {
     var seq: Int64
     /// Sent again after a stale answer; such a request is never resent again.
     var isResync: Bool? = nil
-}
-
-enum PushEventType: String, Codable, Sendable {
-    case received, opened, dismissed
-}
-
-/// One receipt or tap. `at` is the phone's clock.
-struct PushEvent: Codable, Equatable, Sendable {
-    var installationId: UUID
-    var type: PushEventType
-    var deliveryId: UUID
-    var at: Date
 }
 
 enum QueuedRequest: Codable, Equatable, Sendable {
@@ -416,15 +405,6 @@ actor RequestQueue {
 
     private struct LogoutBody: Encodable { let seq: Int64 }
 
-    private struct EventBody: Encodable {
-        let installationId: String
-        let type: String
-        let deliveryId: String
-        let at: Date
-    }
-
-    private struct EventsBody: Encodable { let events: [EventBody] }
-
     /// Backend `RegisterDeviceDto` limits (class-validator counts UTF-16 units).
     enum Limits {
         static let token = 4096
@@ -487,14 +467,7 @@ actor RequestQueue {
     }
 
     static func eventsBody(_ events: [PushEvent]) -> Data {
-        encode(EventsBody(events: events.map {
-            EventBody(
-                installationId: $0.installationId.uuidString.lowercased(),
-                type: $0.type.rawValue,
-                deliveryId: $0.deliveryId.uuidString.lowercased(),
-                at: $0.at
-            )
-        }))
+        PushEvent.eventsBody(events)
     }
 
     private static func encode<T: Encodable>(_ value: T) -> Data {

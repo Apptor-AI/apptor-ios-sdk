@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import UserNotifications
 @testable import ApptorPush
+@testable import ApptorPushCore
 
 // MARK: - A fake push API behind a URLProtocol stub
 

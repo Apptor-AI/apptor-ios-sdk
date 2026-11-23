@@ -1,3 +1,4 @@
+import ApptorPushCore
 import Foundation
 import UserNotifications
 
@@ -40,19 +41,17 @@ public enum Apptor {
 
     /// Whether a notification was sent by Apptor.
     public static func isApptorNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
-        guard let apptor = userInfo["apptor"] as? [String: Any],
-              (apptor["v"] as? NSNumber)?.intValue == 1,
-              let sid = apptor["sid"] as? String, !sid.isEmpty,
-              let did = apptor["did"] as? String, !did.isEmpty
-        else { return false }
-        return true
+        PushPayload(userInfo: userInfo) != nil
     }
 
     /// Call from `userNotificationCenter(_:didReceive:withCompletionHandler:)`.
-    /// False when the notification is not Apptor's: pass it on to the next handler.
+    /// False when the notification is not Apptor's: pass it on to the next
+    /// handler. Otherwise records the tap and, when the notification carries
+    /// a link, gives it to `ApptorOptions.urlHandler` first; when there is no
+    /// handler or it returns false, an `http`/`https` link is opened with
+    /// `UIApplication.shared.open`. Returns true.
     public static func handleNotificationResponse(_ response: UNNotificationResponse) -> Bool {
-        // Recording the tap and opening its link come with the tap handling task.
-        isApptorNotification(response.notification.request.content.userInfo)
+        client.handleNotificationResponse(userInfo: response.notification.request.content.userInfo)
     }
 
     /// Call from `userNotificationCenter(_:willPresent:withCompletionHandler:)`.
