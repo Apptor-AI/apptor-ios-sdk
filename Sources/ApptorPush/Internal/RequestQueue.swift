@@ -126,7 +126,7 @@ actor RequestQueue {
         switch request {
         case let .register(new):
             guard Self.registerBody(new) != nil else {
-                Self.log.error("push register not queued: token, tokenType (apns) and apnsEnvironment (sandbox|production) are required")
+                Self.log.error("push register not queued: it needs a token (at most 4096), tokenType apns, apnsEnvironment sandbox|production, and a customerId of at most 255")
                 return false
             }
             if entries.contains(where: { Self.deviceWrite($0.request, of: new.installationId).map { $0 >= new.seq } ?? false }) {
@@ -358,13 +358,15 @@ actor RequestQueue {
         static let osVersion = 32
         static let locale = 35
         static let timezone = 64
+        static let customerId = 255
         static let tokenType = "apns"
         static let apnsEnvironments: Set<String> = ["sandbox", "production"]
     }
 
     /// The register body, or nil when the backend would refuse it whatever
     /// happens: no token (or one over 4096), a token type other than `apns`,
-    /// or no valid `apnsEnvironment` (required on iOS). The version, locale
+    /// no valid `apnsEnvironment` (required on iOS), or a `customerId` over
+    /// 255 after trimming (never cut: that would name another customer). The version, locale
     /// and timezone fields are clamped to the DTO maxima.
     static func registerBody(_ request: RegisterRequest) -> Data? {
         let s = request.state
@@ -373,6 +375,7 @@ actor RequestQueue {
               let apnsEnvironment = s.apnsEnvironment, Limits.apnsEnvironments.contains(apnsEnvironment)
         else { return nil }
         let customer = s.customerId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let customer, customer.utf16.count > Limits.customerId { return nil }
         return encode(RegisterBody(
             installationId: request.installationId.uuidString.lowercased(),
             seq: request.seq,

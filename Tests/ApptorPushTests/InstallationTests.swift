@@ -6,10 +6,14 @@ import Testing
     let store = InMemorySecureStore()
     let defaults = TemporaryDefaults()
     let protectedData = ProtectedDataFlag(true)
+    let marker = InMemoryMarkerStore()
 
     func installation() -> Installation {
         let flag = protectedData
-        return Installation(store: store, defaults: defaults.defaults, protectedDataAvailable: { flag.value })
+        return Installation(
+            store: store, marker: marker, legacyDefaults: defaults.defaults,
+            protectedDataAvailable: { flag.value }
+        )
     }
 
     @Test func idIsStableAcrossCallsAndRestarts() throws {
@@ -50,7 +54,7 @@ import Testing
         _ = try one.nextSeq()
         _ = try one.nextSeq()
 
-        defaults.defaults.removeObject(forKey: Installation.markerKey)
+        marker.isSet = false
 
         let reinstalled = installation()
         let newId = try reinstalled.id()
@@ -77,25 +81,24 @@ import Testing
         #expect(try installation().nextSeq() == 2)
     }
 
-    /// Before the first unlock UserDefaults can read as empty too, so the
-    /// marker looks unset. With protected data unavailable that is not a
-    /// fresh install: throw, write nothing.
-    @Test func unreadableDefaultsWhileProtectedDataIsUnavailableKeepsTheId() throws {
+    /// With protected data unavailable nothing is decided, even when the
+    /// marker reads as missing: throw, write nothing.
+    @Test func protectedDataUnavailableKeepsTheIdWhateverTheMarkerSays() throws {
         let id = try installation().id()
         _ = try installation().nextSeq()
         let before = store.peek(Installation.keychainKey)
 
         protectedData.value = false
-        defaults.defaults.removeObject(forKey: Installation.markerKey) // reads as unset
+        marker.isSet = false // reads as missing
         let early = installation()
         #expect(throws: SecureStoreError.unavailable) { try early.id() }
         #expect(throws: SecureStoreError.unavailable) { try early.nextSeq() }
         #expect(store.peek(Installation.keychainKey) == before)
-        #expect(defaults.defaults.object(forKey: Installation.markerKey) == nil)
+        #expect(marker.isSet == false)
+        #expect(marker.createCount == 1)
 
-        // After unlock the real defaults come back with the marker.
         protectedData.value = true
-        defaults.defaults.set(true, forKey: Installation.markerKey)
+        marker.isSet = true
         #expect(try installation().id() == id)
         #expect(try installation().nextSeq() == 2)
     }
@@ -108,7 +111,7 @@ import Testing
         store.locked = true
         #expect(throws: SecureStoreError.unavailable) { try installation().id() }
         store.locked = false
-        defaults.defaults.removeObject(forKey: Installation.markerKey)
+        marker.isSet = false
 
         let reinstalled = installation()
         #expect(try reinstalled.id() != id)
@@ -116,10 +119,37 @@ import Testing
     }
 
     /// Off the main thread the SDK cannot ask UIKit; a readable keychain
-    /// then decides (it shares the after-first-unlock class with defaults).
+    /// then decides.
     @Test func unknownProtectedDataStateFollowsTheKeychain() throws {
         protectedData.value = nil
         let id = try installation().id()
+        #expect(try installation().id() == id)
+    }
+
+    /// Installs from this pre-release carry the old UserDefaults marker:
+    /// that counts as present (same id), and is moved to the marker file.
+    @Test func legacyDefaultsMarkerCountsAsPresent() throws {
+        let id = UUID()
+        try store.set(Data(#"{"id":"\#(id.uuidString)","seq":4}"#.utf8), for: Installation.keychainKey)
+        defaults.defaults.set(true, forKey: Installation.legacyMarkerKey)
+
+        #expect(try installation().id() == id)
+        #expect(try installation().nextSeq() == 5)
+        #expect(marker.isSet)
+        #expect(defaults.defaults.object(forKey: Installation.legacyMarkerKey) == nil)
+        #expect(try installation().id() == id)
+    }
+
+    /// The marker file can always be read (it is unprotected), but the
+    /// reinstall check still waits for a successful keychain read.
+    @Test func missingMarkerIsNotActedOnWhileTheKeychainIsLocked() throws {
+        let id = try installation().id()
+        store.locked = true
+        marker.isSet = false
+        #expect(throws: SecureStoreError.unavailable) { try installation().id() }
+        #expect(marker.isSet == false)
+        store.locked = false
+        marker.isSet = true
         #expect(try installation().id() == id)
     }
 
@@ -130,6 +160,31 @@ import Testing
             return try await group.reduce(into: [Int64]()) { $0.append($1) }
         }
         #expect(Set(seqs) == Set(1...50))
+    }
+}
+
+@Suite struct FileMarkerStoreTests {
+    @Test func createsAnUnprotectedFileExcludedFromBackup() throws {
+        let url = temporaryDirectory().appendingPathComponent("sub/\(FileMarkerStore.fileName)")
+        let marker = FileMarkerStore(url: url)
+        #expect(marker.exists() == false)
+        try marker.create()
+        #expect(marker.exists())
+        #expect(FileMarkerStore(url: url).exists())
+        let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(values.isExcludedFromBackup == true)
+        #if os(iOS)
+        let protection = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
+        #expect(protection == FileProtectionType.none)
+        #endif
+        try marker.create() // idempotent
+        #expect(marker.exists())
+    }
+
+    @Test func defaultLocationIsApplicationSupport() throws {
+        let url = try FileMarkerStore.defaultURL()
+        #expect(url.lastPathComponent == "apptor-installed.marker")
+        #expect(url.deletingLastPathComponent().lastPathComponent == "Application Support")
     }
 }
 

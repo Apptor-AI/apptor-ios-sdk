@@ -92,6 +92,20 @@ import Testing
         #expect(await queue.pending.count == 1)
     }
 
+    /// `customerId` is at most 255 (backend Length(1, 255), after trimming);
+    /// longer is refused rather than cut, which would name another customer.
+    @Test func overLongCustomerIdIsRefused() async throws {
+        let queue = RequestQueue(fileURL: file)
+        let long = String(repeating: "c", count: 256)
+        #expect(await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: 1, state: sampleState(customerId: long)))) == false)
+        #expect(await queue.pending.isEmpty)
+        let max = String(repeating: "c", count: 255)
+        #expect(await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: 2, state: sampleState(customerId: "  \(max)  ")))))
+        let sender = FakeSender()
+        _ = await queue.flush(using: sender)
+        #expect(try #require(await sender.posts.first).json["customerId"] as? String == max)
+    }
+
     /// An incomplete register already on disk (an older SDK wrote it) is
     /// dropped at flush instead of being sent.
     @Test func incompleteRegisterOnDiskIsDroppedNotSent() async throws {

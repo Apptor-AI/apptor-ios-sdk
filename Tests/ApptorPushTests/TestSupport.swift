@@ -38,6 +38,20 @@ final class InMemorySecureStore: SecureStore {
     }
 }
 
+/// In-memory fresh-install marker.
+final class InMemoryMarkerStore: MarkerStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var set = false
+    private var creates = 0
+    var isSet: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return set }
+        set { lock.lock(); set = newValue; lock.unlock() }
+    }
+    var createCount: Int { lock.lock(); defer { lock.unlock() }; return creates }
+    func exists() -> Bool { isSet }
+    func create() throws { lock.lock(); set = true; creates += 1; lock.unlock() }
+}
+
 /// What the system says about protected data (nil = cannot tell).
 final class ProtectedDataFlag: @unchecked Sendable {
     private let lock = NSLock()

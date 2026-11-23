@@ -10,20 +10,22 @@ import UIKit
 /// ever go up for a given id.
 ///
 /// The keychain survives an app reinstall on iOS, but a reinstall must look
-/// like a new installation. So the SDK also keeps a marker in the app's own
-/// `UserDefaults` (deleted with the app): when the marker is missing, the
-/// stored id is replaced with a new UUID and `seq` restarts at 0.
+/// like a new installation. So the SDK also keeps a marker file
+/// (`FileMarkerStore`, deleted with the app): when the marker is missing, the
+/// stored id is replaced with a new UUID and `seq` restarts at 0. The file is
+/// unprotected, so it reads correctly even before the first unlock.
 ///
-/// That decision is only made when it can be trusted. On a background launch
-/// before the first unlock after a reboot, the keychain item and the
-/// `UserDefaults` plist are both unreadable (both are "after first unlock"
-/// data), so a missing marker means nothing then. So: when the system says
-/// protected data is unavailable, or the keychain answers "locked", `id()`
-/// and `nextSeq()` throw `SecureStoreError.unavailable` and write nothing.
-/// Only after a successful keychain read is a missing marker a fresh install.
+/// The decision is still only made after a successful keychain read. When the
+/// system says protected data is unavailable, or the keychain answers
+/// "locked" (a background launch before the first unlock after a reboot),
+/// `id()` and `nextSeq()` throw `SecureStoreError.unavailable` and write
+/// nothing.
+///
+/// Installs from the 0.1.0 pre-release kept the marker in `UserDefaults`
+/// (`legacyMarkerKey`); that one counts as present and is moved to the file.
 final class Installation {
     static let keychainKey = "installation"
-    static let markerKey = "ai.apptor.push.installed"
+    static let legacyMarkerKey = "ai.apptor.push.installed"
 
     private struct Stored: Codable {
         var id: UUID
@@ -36,18 +38,21 @@ final class Installation {
     private static let log = Logger(subsystem: "ai.apptor.push", category: "installation")
 
     private let store: SecureStore
-    private let defaults: UserDefaults
+    private let marker: MarkerStore
+    private let legacyDefaults: UserDefaults?
     private let protectedDataAvailable: () -> Bool?
 
     /// `protectedDataAvailable` answers nil when it cannot tell; the keychain
     /// read then decides.
     init(
         store: SecureStore,
-        defaults: UserDefaults = .standard,
+        marker: MarkerStore,
+        legacyDefaults: UserDefaults? = .standard,
         protectedDataAvailable: @escaping () -> Bool? = Installation.systemProtectedDataAvailable
     ) {
         self.store = store
-        self.defaults = defaults
+        self.marker = marker
+        self.legacyDefaults = legacyDefaults
         self.protectedDataAvailable = protectedDataAvailable
     }
 
@@ -81,17 +86,29 @@ final class Installation {
         if protectedDataAvailable() == false { throw SecureStoreError.unavailable }
         // Throws while locked: nothing below runs, nothing is overwritten.
         let data = try store.data(for: Self.keychainKey)
-        // The keychain was readable, so the defaults (same protection class)
-        // are too, and the marker can be trusted.
-        if defaults.bool(forKey: Self.markerKey), let data {
+        if markerPresent(), let data {
             if let stored = try? JSONDecoder().decode(Stored.self, from: data) { return stored }
             Self.log.error("installation keychain item unreadable, starting a new installation")
         }
-        // Fresh install (marker never set), or no item, or a corrupt item.
+        // Fresh install (no marker), or no item, or a corrupt item.
         let fresh = Stored(id: UUID(), seq: 0)
         try save(fresh)
-        defaults.set(true, forKey: Self.markerKey)
+        try marker.create()
         return fresh
+    }
+
+    /// The marker file, or the pre-release UserDefaults marker (moved to the
+    /// file; if that fails it stays and still counts next time).
+    private func markerPresent() -> Bool {
+        if marker.exists() { return true }
+        guard let legacyDefaults, legacyDefaults.bool(forKey: Self.legacyMarkerKey) else { return false }
+        do {
+            try marker.create()
+            legacyDefaults.removeObject(forKey: Self.legacyMarkerKey)
+        } catch {
+            Self.log.error("installation marker not migrated: \(error.localizedDescription, privacy: .public)")
+        }
+        return true
     }
 
     private func save(_ stored: Stored) throws {
