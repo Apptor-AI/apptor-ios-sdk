@@ -119,16 +119,23 @@ actor RequestQueue {
 
     var pending: [QueuedRequest] { entries.map(\.request) }
 
-    func enqueue(_ request: QueuedRequest) {
+    /// Returns false when the request was not queued: an incomplete register
+    /// (see `registerBody`), or one older than a queued device write.
+    @discardableResult
+    func enqueue(_ request: QueuedRequest) -> Bool {
         switch request {
         case let .register(new):
+            guard Self.registerBody(new) != nil else {
+                Self.log.error("push register not queued: token, tokenType (apns) and apnsEnvironment (sandbox|production) are required")
+                return false
+            }
             if entries.contains(where: { Self.deviceWrite($0.request, of: new.installationId).map { $0 >= new.seq } ?? false }) {
-                return // a newer device write is already queued
+                return false // a newer device write is already queued
             }
             entries.removeAll { Self.isRegister($0.request, of: new.installationId) }
         case let .logout(new):
             if entries.contains(where: { Self.isLogout($0.request, of: new.installationId, seqAtLeast: new.seq) }) {
-                return
+                return false
             }
             entries.removeAll { Self.deviceWrite($0.request, of: new.installationId).map { $0 < new.seq } ?? false }
         case .event:
@@ -138,6 +145,7 @@ actor RequestQueue {
         trimEvents()
         persist()
         scheduleFlush()
+        return true
     }
 
     /// Sends what is queued, in order, until done or a Retry.
@@ -154,7 +162,12 @@ actor RequestQueue {
             let (path, body, token): (String, Data, String?)
             switch entry.request {
             case let .register(request):
-                (path, body, token) = ("devices", Self.registerBody(request), await identity(request))
+                guard let registerBody = Self.registerBody(request) else {
+                    // Queued by an older build; the backend would answer 400.
+                    _ = record(.drop, for: [entry.id], into: &result)
+                    continue
+                }
+                (path, body, token) = ("devices", registerBody, await identity(request))
             case let .logout(request):
                 (path, body, token) = ("devices/\(request.installationId.uuidString.lowercased())/logout", Self.logoutBody(request), nil)
             case .event:
@@ -313,9 +326,9 @@ actor RequestQueue {
         let installationId: String
         let seq: Int64
         let platform = "ios"
-        let token: String?
-        let tokenType: String?
-        let apnsEnvironment: String?
+        let token: String
+        let tokenType: String
+        let apnsEnvironment: String
         let customerId: String?
         let osPushAllowed: Bool
         let pushConsent: Bool
@@ -337,24 +350,58 @@ actor RequestQueue {
 
     private struct EventsBody: Encodable { let events: [EventBody] }
 
-    static func registerBody(_ request: RegisterRequest) -> Data {
+    /// Backend `RegisterDeviceDto` limits (class-validator counts UTF-16 units).
+    enum Limits {
+        static let token = 4096
+        static let appVersion = 32
+        static let sdkVersion = 32
+        static let osVersion = 32
+        static let locale = 35
+        static let timezone = 64
+        static let tokenType = "apns"
+        static let apnsEnvironments: Set<String> = ["sandbox", "production"]
+    }
+
+    /// The register body, or nil when the backend would refuse it whatever
+    /// happens: no token (or one over 4096), a token type other than `apns`,
+    /// or no valid `apnsEnvironment` (required on iOS). The version, locale
+    /// and timezone fields are clamped to the DTO maxima.
+    static func registerBody(_ request: RegisterRequest) -> Data? {
         let s = request.state
+        guard let token = s.token, !token.isEmpty, token.utf16.count <= Limits.token,
+              let tokenType = s.tokenType, tokenType == Limits.tokenType,
+              let apnsEnvironment = s.apnsEnvironment, Limits.apnsEnvironments.contains(apnsEnvironment)
+        else { return nil }
         let customer = s.customerId?.trimmingCharacters(in: .whitespacesAndNewlines)
         return encode(RegisterBody(
             installationId: request.installationId.uuidString.lowercased(),
             seq: request.seq,
-            token: s.token,
-            tokenType: s.tokenType,
-            apnsEnvironment: s.apnsEnvironment,
+            token: token,
+            tokenType: tokenType,
+            apnsEnvironment: apnsEnvironment,
             customerId: customer?.isEmpty == false ? customer : nil,
             osPushAllowed: s.osPushAllowed,
             pushConsent: s.pushConsent,
-            appVersion: s.appVersion,
-            sdkVersion: s.sdkVersion,
-            osVersion: s.osVersion,
-            locale: s.locale,
-            timezone: s.timezone
+            appVersion: clamp(s.appVersion, Limits.appVersion),
+            sdkVersion: clamp(s.sdkVersion, Limits.sdkVersion),
+            osVersion: clamp(s.osVersion, Limits.osVersion),
+            locale: clamp(s.locale, Limits.locale),
+            timezone: clamp(s.timezone, Limits.timezone)
         ))
+    }
+
+    /// At most `max` UTF-16 units, cut between characters.
+    static func clamp(_ value: String, _ max: Int) -> String {
+        guard value.utf16.count > max else { return value }
+        var out = ""
+        var units = 0
+        for character in value {
+            let size = character.utf16.count
+            if units + size > max { break }
+            out.append(character)
+            units += size
+        }
+        return out
     }
 
     static func logoutBody(_ request: LogoutRequest) -> Data {

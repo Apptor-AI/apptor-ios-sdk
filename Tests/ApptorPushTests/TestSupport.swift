@@ -1,24 +1,51 @@
 import Foundation
 @testable import ApptorPush
 
-/// In-memory stand-in for the keychain.
+/// In-memory stand-in for the keychain. `locked` simulates the keychain
+/// before the first unlock after a reboot (errSecInteractionNotAllowed).
 final class InMemorySecureStore: SecureStore {
     private var items: [String: Data] = [:]
     private let lock = NSLock()
+    private var isLocked = false
+
+    var locked: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return isLocked }
+        set { lock.lock(); isLocked = newValue; lock.unlock() }
+    }
 
     func data(for key: String) throws -> Data? {
         lock.lock(); defer { lock.unlock() }
+        if isLocked { throw SecureStoreError.unavailable }
         return items[key]
     }
 
     func set(_ data: Data, for key: String) throws {
         lock.lock(); defer { lock.unlock() }
+        if isLocked { throw SecureStoreError.unavailable }
         items[key] = data
     }
 
     func remove(_ key: String) throws {
         lock.lock(); defer { lock.unlock() }
+        if isLocked { throw SecureStoreError.unavailable }
         items[key] = nil
+    }
+
+    /// Reads past the lock, for assertions.
+    func peek(_ key: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        return items[key]
+    }
+}
+
+/// What the system says about protected data (nil = cannot tell).
+final class ProtectedDataFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Bool?
+    init(_ value: Bool? = true) { current = value }
+    var value: Bool? {
+        get { lock.lock(); defer { lock.unlock() }; return current }
+        set { lock.lock(); current = newValue; lock.unlock() }
     }
 }
 
@@ -41,22 +68,28 @@ func temporaryDirectory() -> URL {
 
 func sampleState(
     token: String? = "ab01",
+    tokenType: String? = "apns",
+    apnsEnvironment: String? = "sandbox",
     customerId: String? = "cust-1",
     pushConsent: Bool = true,
-    appVersion: String = "1.0.0"
+    appVersion: String = "1.0.0",
+    sdkVersion: String = "0.1.0",
+    osVersion: String = "17.0",
+    locale: String = "en-US",
+    timezone: String = "Europe/Paris"
 ) -> RegistrationState {
     RegistrationState(
         token: token,
-        tokenType: "apns",
-        apnsEnvironment: "sandbox",
+        tokenType: tokenType,
+        apnsEnvironment: apnsEnvironment,
         customerId: customerId,
         pushConsent: pushConsent,
         osPushAllowed: true,
         appVersion: appVersion,
-        sdkVersion: "0.1.0",
-        osVersion: "17.0",
-        locale: "en-US",
-        timezone: "Europe/Paris"
+        sdkVersion: sdkVersion,
+        osVersion: osVersion,
+        locale: locale,
+        timezone: timezone
     )
 }
 

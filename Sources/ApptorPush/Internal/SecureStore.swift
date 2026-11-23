@@ -9,6 +9,12 @@ protocol SecureStore: AnyObject {
     func remove(_ key: String) throws
 }
 
+enum SecureStoreError: Error, Equatable {
+    /// The store cannot be read right now (the keychain before the first
+    /// unlock after a reboot). Try again later; never treat it as empty.
+    case unavailable
+}
+
 struct KeychainError: Error, Equatable {
     let status: OSStatus
 }
@@ -51,7 +57,7 @@ final class KeychainStore: SecureStore {
         switch status {
         case errSecSuccess: return result as? Data
         case errSecItemNotFound: return nil
-        default: throw KeychainError(status: status)
+        default: throw Self.error(status)
         }
     }
 
@@ -62,18 +68,23 @@ final class KeychainStore: SecureStore {
         ]
         let status = SecItemUpdate(query(key) as CFDictionary, update as CFDictionary)
         if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw KeychainError(status: status) }
+        guard status == errSecItemNotFound else { throw Self.error(status) }
         var add = query(key)
         add.merge(update) { $1 }
         let added = SecItemAdd(add as CFDictionary, nil)
-        guard added == errSecSuccess else { throw KeychainError(status: added) }
+        guard added == errSecSuccess else { throw Self.error(added) }
     }
 
     func remove(_ key: String) throws {
         let status = SecItemDelete(query(key) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError(status: status)
+            throw Self.error(status)
         }
+    }
+
+    /// errSecInteractionNotAllowed is the keychain before the first unlock.
+    private static func error(_ status: OSStatus) -> Error {
+        status == errSecInteractionNotAllowed ? SecureStoreError.unavailable : KeychainError(status: status)
     }
 
     /// Whether this process can write the keychain at all. A Mac test run

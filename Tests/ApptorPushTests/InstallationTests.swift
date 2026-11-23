@@ -5,9 +5,11 @@ import Testing
 @Suite struct InstallationTests {
     let store = InMemorySecureStore()
     let defaults = TemporaryDefaults()
+    let protectedData = ProtectedDataFlag(true)
 
     func installation() -> Installation {
-        Installation(store: store, defaults: defaults.defaults)
+        let flag = protectedData
+        return Installation(store: store, defaults: defaults.defaults, protectedDataAvailable: { flag.value })
     }
 
     @Test func idIsStableAcrossCallsAndRestarts() throws {
@@ -55,6 +57,70 @@ import Testing
         #expect(newId != oldId)
         #expect(try reinstalled.nextSeq() == 1)
         #expect(try installation().id() == newId)
+    }
+
+    /// Background launch before the first unlock after a reboot: the keychain
+    /// answers "locked". The id must be kept, never regenerated.
+    @Test func lockedKeychainThrowsAndKeepsTheId() throws {
+        let id = try installation().id()
+        _ = try installation().nextSeq()
+        let before = store.peek(Installation.keychainKey)
+
+        store.locked = true
+        let locked = installation()
+        #expect(throws: SecureStoreError.unavailable) { try locked.id() }
+        #expect(throws: SecureStoreError.unavailable) { try locked.nextSeq() }
+        #expect(store.peek(Installation.keychainKey) == before)
+
+        store.locked = false
+        #expect(try installation().id() == id)
+        #expect(try installation().nextSeq() == 2)
+    }
+
+    /// Before the first unlock UserDefaults can read as empty too, so the
+    /// marker looks unset. With protected data unavailable that is not a
+    /// fresh install: throw, write nothing.
+    @Test func unreadableDefaultsWhileProtectedDataIsUnavailableKeepsTheId() throws {
+        let id = try installation().id()
+        _ = try installation().nextSeq()
+        let before = store.peek(Installation.keychainKey)
+
+        protectedData.value = false
+        defaults.defaults.removeObject(forKey: Installation.markerKey) // reads as unset
+        let early = installation()
+        #expect(throws: SecureStoreError.unavailable) { try early.id() }
+        #expect(throws: SecureStoreError.unavailable) { try early.nextSeq() }
+        #expect(store.peek(Installation.keychainKey) == before)
+        #expect(defaults.defaults.object(forKey: Installation.markerKey) == nil)
+
+        // After unlock the real defaults come back with the marker.
+        protectedData.value = true
+        defaults.defaults.set(true, forKey: Installation.markerKey)
+        #expect(try installation().id() == id)
+        #expect(try installation().nextSeq() == 2)
+    }
+
+    /// After unlock, with the keychain readable, an item present and the
+    /// marker unset is a reinstall: new id, seq from 1.
+    @Test func itemPresentAndMarkerUnsetAfterUnlockIsAFreshInstall() throws {
+        let id = try installation().id()
+        _ = try installation().nextSeq()
+        store.locked = true
+        #expect(throws: SecureStoreError.unavailable) { try installation().id() }
+        store.locked = false
+        defaults.defaults.removeObject(forKey: Installation.markerKey)
+
+        let reinstalled = installation()
+        #expect(try reinstalled.id() != id)
+        #expect(try reinstalled.nextSeq() == 1)
+    }
+
+    /// Off the main thread the SDK cannot ask UIKit; a readable keychain
+    /// then decides (it shares the after-first-unlock class with defaults).
+    @Test func unknownProtectedDataStateFollowsTheKeychain() throws {
+        protectedData.value = nil
+        let id = try installation().id()
+        #expect(try installation().id() == id)
     }
 
     @Test func concurrentSeqsAreUnique() async throws {

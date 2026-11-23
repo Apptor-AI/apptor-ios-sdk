@@ -73,6 +73,68 @@ import Testing
         #expect(post.identity == nil)
     }
 
+    /// The backend requires token, tokenType and (iOS) apnsEnvironment; a
+    /// register without one is a guaranteed 400, so it is never queued.
+    @Test func incompleteRegistersAreRefused() async throws {
+        let queue = RequestQueue(fileURL: file)
+        let incomplete = [
+            sampleState(token: nil), sampleState(token: ""),
+            sampleState(tokenType: nil), sampleState(tokenType: "fcm_token"),
+            sampleState(apnsEnvironment: nil), sampleState(apnsEnvironment: "staging"),
+            sampleState(token: String(repeating: "a", count: 4097)),
+        ]
+        for (n, state) in incomplete.enumerated() {
+            let accepted = await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: Int64(n + 1), state: state)))
+            #expect(accepted == false, "state \(n)")
+        }
+        #expect(await queue.pending.isEmpty)
+        #expect(await queue.enqueue(register(seq: 20, appVersion: "1")))
+        #expect(await queue.pending.count == 1)
+    }
+
+    /// An incomplete register already on disk (an older SDK wrote it) is
+    /// dropped at flush instead of being sent.
+    @Test func incompleteRegisterOnDiskIsDroppedNotSent() async throws {
+        let entry: [[String: Any]] = [[
+            "id": UUID().uuidString,
+            "request": ["register": ["_0": [
+                "installationId": installationId.uuidString, "seq": 1,
+                "state": ["pushConsent": true, "osPushAllowed": true, "appVersion": "1",
+                          "sdkVersion": "0.1.0", "osVersion": "17.0", "locale": "en", "timezone": "UTC"],
+            ]]],
+        ]]
+        try JSONSerialization.data(withJSONObject: entry).write(to: file)
+        let queue = RequestQueue(fileURL: file)
+        #expect(await queue.pending.count == 1)
+        let sender = FakeSender()
+        let result = await queue.flush(using: sender)
+        #expect(await sender.posts.isEmpty)
+        #expect(result.dropped == 1)
+        #expect(await queue.pending.isEmpty)
+    }
+
+    /// Clamped to the DTO maxima (`MaxLength` counts UTF-16 units, and a
+    /// clamp never splits a character).
+    @Test func registerFieldsAreClampedToTheBackendMaxima() async throws {
+        let queue = RequestQueue(fileURL: file)
+        let state = sampleState(
+            appVersion: String(repeating: "1", count: 40),
+            sdkVersion: String(repeating: "s", count: 40),
+            osVersion: String(repeating: "9", count: 40),
+            locale: String(repeating: "l", count: 50),
+            timezone: String(repeating: "😀", count: 40) // 80 UTF-16 units
+        )
+        await queue.enqueue(.register(RegisterRequest(installationId: installationId, seq: 1, state: state)))
+        let sender = FakeSender()
+        _ = await queue.flush(using: sender)
+        let json = try #require(await sender.posts.first).json
+        #expect((json["appVersion"] as? String)?.utf16.count == 32)
+        #expect((json["sdkVersion"] as? String)?.utf16.count == 32)
+        #expect((json["osVersion"] as? String)?.utf16.count == 32)
+        #expect((json["locale"] as? String)?.utf16.count == 35)
+        #expect(json["timezone"] as? String == String(repeating: "😀", count: 32))
+    }
+
     @Test func logoutAndEventsUseTheirPaths() async throws {
         let queue = RequestQueue(fileURL: file)
         await queue.enqueue(.logout(LogoutRequest(installationId: installationId, seq: 4)))
