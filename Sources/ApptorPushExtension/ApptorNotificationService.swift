@@ -7,8 +7,12 @@ import UserNotifications
 /// ```swift
 /// override func didReceive(_ request: UNNotificationRequest,
 ///                          withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-///     if !ApptorNotificationService.didReceive(request, contentHandler: contentHandler) {
-///         contentHandler(request.content) // not Apptor's: handle it as before
+///     guard ApptorNotificationService.didReceive(request, contentHandler: contentHandler) else {
+///         // Not Apptor's: hand it to your other provider's extension code, or
+///         // deliver it unchanged. Never drop this branch: iOS would otherwise
+///         // hold the notification until the extension's time runs out.
+///         contentHandler(request.content)
+///         return
 ///     }
 /// }
 ///
@@ -26,13 +30,14 @@ public enum ApptorNotificationService {
     public static let appGroupInfoKey = "ApptorAppGroup"
 
     /// False when the notification is not Apptor's; `contentHandler` is then
-    /// not called. Otherwise downloads the `image` (at most 8 s; attached by
-    /// the file extension of its MIME type), posts `received`, and calls
-    /// `contentHandler` exactly once.
+    /// NOT called, and the caller must deliver it (see the example above).
+    /// Otherwise downloads the `image` (at most 8 s; attached by the file
+    /// extension of its MIME type), posts `received`, and calls
+    /// `contentHandler` exactly once, as soon as the content is ready: it
+    /// never waits for the post.
     ///
     /// - Parameter appGroup: The App Group given to `ApptorOptions.appGroup`
     ///   in the app. When nil, the extension's Info.plist `ApptorAppGroup`.
-    @discardableResult
     public static func didReceive(
         _ request: UNNotificationRequest,
         appGroup: String? = nil,
@@ -150,8 +155,12 @@ struct ServiceEnvironment: Sendable {
 
 /// Prepares Apptor notifications and reports their receipt. The receipt is
 /// posted directly (there is no queue in the extension), bounded by
-/// `reportTimeout`; when the post fails or does not finish in time, the
-/// event goes to the App Group file the app's queue sends from.
+/// `reportTimeout`, in parallel with the image. The notification is
+/// delivered as soon as its content is ready; when the post has not
+/// succeeded by then (or fails, or times out) the event goes to the App Group
+/// file the app's queue sends from. The receipt is settled once, so a post
+/// that succeeds after that writes nothing; the rare duplicate the app then
+/// sends is ignored by the backend (first receipt per delivery wins).
 final class NotificationService: @unchecked Sendable {
     private let env: ServiceEnvironment
     private let lock = NSLock()
@@ -175,12 +184,14 @@ final class NotificationService: @unchecked Sendable {
         let key = UUID()
         lock.lock(); sessions[key] = session; lock.unlock()
 
+        Task { await Self.report(session, config: config, env: env) }
         Task {
-            let report = Task { await Self.report(session, config: config, env: env) }
             if let content = await Self.attachImage(payload, to: session.original, env: env) {
                 session.setBest(content)
             }
-            await report.value
+            // Never held for the receipt: a post still running is settled now
+            // by saving the event for the app; its later answer changes nothing.
+            session.settleReport(save: true)
             session.deliver()
             self.remove(key)
         }

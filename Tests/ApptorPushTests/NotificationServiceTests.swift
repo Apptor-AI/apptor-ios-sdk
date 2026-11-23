@@ -29,6 +29,8 @@ final class FakeDownloader: ImageDownloading, @unchecked Sendable {
         case fail
         case file(Data, mimeType: String?)
         case hang
+        /// Fails after `delay`: gives a fast post time to answer first.
+        case failAfter(TimeInterval)
     }
 
     let mode: Mode
@@ -47,6 +49,9 @@ final class FakeDownloader: ImageDownloading, @unchecked Sendable {
         case .hang:
             try? await Task.sleep(nanoseconds: 60_000_000_000)
             throw URLError(.timedOut)
+        case let .failAfter(delay):
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            throw URLError(.notConnectedToInternet)
         }
     }
 }
@@ -58,6 +63,18 @@ struct HangingSender: RequestSender {
         started.mutate { $0 += 1 }
         try? await Task.sleep(nanoseconds: 60_000_000_000)
         return .retry
+    }
+}
+
+/// Answers `answer` after `delay`, and records when it answered.
+struct DelayedSender: RequestSender {
+    let delay: TimeInterval
+    let answer: APIResult
+    let answeredAt = Box<Date?>(nil)
+    func post(_ path: String, body: Data, identity: String?) async -> APIResult {
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        answeredAt.value = Date()
+        return answer
     }
 }
 
@@ -266,10 +283,12 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 
     // MARK: Reporting
 
-    @Test func aSuccessfulPostLeavesNothingPending() async throws {
+    @Test func aFastPostLeavesNothingPending() async throws {
         let sender = FakeSender()
         let probe = ContentProbe()
-        #expect(service(sender: sender).didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
+        #expect(service(sender: sender, downloader: FakeDownloader(.failAfter(0.3))).didReceive(
+            request(PushPayloadTests.apptor(image: "https://cdn.example.com/a.png")), contentHandler: probe.handler
+        ))
         await probe.wait()
         try expectReceived(await sender.posts.first)
         #expect(PendingEventsStore(fileURL: pendingURL).load().isEmpty)
@@ -280,6 +299,7 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
         let probe = ContentProbe()
         #expect(service(configsSeen: seen).didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
         await probe.wait()
+        try? await Task.sleep(nanoseconds: 100_000_000)
         #expect(seen.value == [Self.config])
     }
 
@@ -299,7 +319,9 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
     @Test func aRefusedPostIsNotSaved() async throws {
         let sender = FakeSender(answers: [.drop])
         let probe = ContentProbe()
-        #expect(service(sender: sender).didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
+        #expect(service(sender: sender, downloader: FakeDownloader(.failAfter(0.3))).didReceive(
+            request(PushPayloadTests.apptor(image: "https://cdn.example.com/a.png")), contentHandler: probe.handler
+        ))
         await probe.wait()
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(PendingEventsStore(fileURL: pendingURL).load().isEmpty)
@@ -315,6 +337,36 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
         #expect(Date().timeIntervalSince(started) < 2)
         #expect(probe.contents.count == 1)
         #expect(PendingEventsStore(fileURL: pendingURL).load().map(\.type) == [.received])
+    }
+
+    @Test func aSlowPostNeverHoldsTheNotification() async throws {
+        let sender = DelayedSender(delay: 0.5, answer: .ok(Data("{}".utf8)))
+        let probe = ContentProbe()
+        #expect(service(sender: sender).didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
+        await probe.wait()
+        let deliveredAt = Date()
+        #expect(probe.contents.count == 1)
+        #expect(sender.answeredAt.value == nil) // delivered before the post completed
+        #expect(PendingEventsStore(fileURL: pendingURL).load().map(\.type) == [.received])
+        // The post's later success writes nothing more.
+        try FileManager.default.removeItem(at: pendingURL)
+        while sender.answeredAt.value == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(try #require(sender.answeredAt.value) > deliveredAt)
+        #expect(!FileManager.default.fileExists(atPath: pendingURL.path))
+        #expect(probe.contents.count == 1)
+    }
+
+    @Test func aLateFailedPostIsNotSavedTwice() async throws {
+        let sender = DelayedSender(delay: 0.3, answer: .retry)
+        let probe = ContentProbe()
+        #expect(service(sender: sender).didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
+        await probe.wait()
+        #expect(PendingEventsStore(fileURL: pendingURL).load().count == 1)
+        try FileManager.default.removeItem(at: pendingURL)
+        while sender.answeredAt.value == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(!FileManager.default.fileExists(atPath: pendingURL.path)) // settled once, at delivery
     }
 
     @Test func theSameDeliveryIsSavedOnce() async throws {
@@ -362,8 +414,8 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 
     @Test func anExpiryAfterDeliveryDoesNothing() async throws {
         let probe = ContentProbe()
-        let svc = service()
-        #expect(svc.didReceive(request(PushPayloadTests.apptor()), contentHandler: probe.handler))
+        let svc = service(downloader: FakeDownloader(.failAfter(0.3)))
+        #expect(svc.didReceive(request(PushPayloadTests.apptor(image: "https://cdn.example.com/a.png")), contentHandler: probe.handler))
         await probe.wait()
         svc.serviceExtensionTimeWillExpire()
         try? await Task.sleep(nanoseconds: 50_000_000)

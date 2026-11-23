@@ -315,7 +315,11 @@ protocol URLOpener: Sendable {
 struct SystemURLOpener: URLOpener {
     func open(_ url: URL) {
         #if canImport(UIKit)
-        Task { @MainActor in UIApplication.shared.open(url) }
+        // The sync form: the plain `open(url)` call resolves to the async
+        // overload inside a Task, which would need an `await`.
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
         #endif
     }
 }
