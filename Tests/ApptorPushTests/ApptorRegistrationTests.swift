@@ -162,9 +162,20 @@ struct FixedNotificationSettings: NotificationSettingsProvider {
 
 final class InMemoryPendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
     let stored = Box<PendingLogout?>(nil)
+    /// When set, how many more writes succeed; every later one fails (a full disk).
+    let writesLeft = Box<Int?>(nil)
     func load() -> PendingLogout? { stored.value }
-    func save(_ pending: PendingLogout) { stored.value = pending }
-    func clear() { stored.value = nil }
+    func save(_ pending: PendingLogout) { if write() { stored.value = pending } }
+    func clear() { if write() { stored.value = nil } }
+    private func write() -> Bool {
+        var ok = true
+        writesLeft.mutate { left in
+            guard let n = left else { return }
+            ok = n > 0
+            left = max(n - 1, 0)
+        }
+        return ok
+    }
 }
 
 final class InMemoryInputsStore: InputsStore, @unchecked Sendable {
@@ -762,6 +773,25 @@ final class Harness: @unchecked Sendable {
         #expect(sent.map { $0.path == "devices" ? "R" : "L" } == ["L", "R"])
         #expect(sent.map(\.seq) == [3, 4])
         #expect(h.pendingLogout.stored.value == nil)
+    }
+
+    @Test func aPendingLogoutThatCannotBeSavedIsSentOnceNotInALoop() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        // The logout is recorded, then the disk fills up: every later save fails.
+        h.pendingLogout.writesLeft.value = 1
+        client.logout()
+        await client.idle()
+        h.foreground.fire()
+        await client.idle()
+
+        #expect(order(h.server) == "RRLR")
+        #expect(h.server.logouts.map(\.seq) == [3])
+        let after = try #require(h.server.registers.last)
+        #expect(after.seq == 4)
+        #expect(after.json["customerId"] == nil)
     }
 
     @Test func aHugeStoredSeqIsNotResyncedPastTheBackendMaximum() async throws {
