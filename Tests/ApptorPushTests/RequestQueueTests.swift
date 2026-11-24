@@ -21,6 +21,19 @@ import Testing
         ))
     }
 
+    @Test func aCorruptQueueFileIsLoggedWithoutItsContents() async throws {
+        try Data(#"[{"id":"x","request":{"register":{"token":"secretpushtoken0123""#.utf8).write(to: file)
+        let logs = LogCapture()
+        let queue = RequestQueue(fileURL: file, log: { ApptorLogger(level: .debug, sink: logs.sink) })
+        #expect(await queue.pending.isEmpty)
+        #expect(logs.messages(.error).count == 1)
+        #expect(!logs.all.contains { $0.contains("secretpushtoken") })
+
+        let silent = LogCapture()
+        _ = RequestQueue(fileURL: file, log: { ApptorLogger(level: .none, sink: silent.sink) })
+        #expect(silent.all.isEmpty)
+    }
+
     @Test func registersCollapseToTheNewest() async throws {
         let queue = RequestQueue(fileURL: file)
         await queue.enqueue(register(seq: 2, appVersion: "2"))

@@ -91,6 +91,30 @@ struct ApptorLogger: Sendable {
     func warning(_ message: @autoclosure () -> String) { write(.warning, message) }
     func error(_ message: @autoclosure () -> String) { write(.error, message) }
 
+    /// The logger of the code that runs outside the engine (the state files,
+    /// the queue's file, the installation). Its level is the one
+    /// `Apptor.initialize` set (`warning` until then); it writes to the
+    /// system log.
+    static var shared: ApptorLogger { ApptorLogger(level: sharedLevel.value, sink: systemSink) }
+    static func setSharedLevel(_ level: ApptorLogLevel) { sharedLevel.value = level }
+    private static let sharedLevel = SharedLevel()
+
+    private final class SharedLevel: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = ApptorLogLevel.warning
+        var value: ApptorLogLevel {
+            get { lock.lock(); defer { lock.unlock() }; return current }
+            set { lock.lock(); current = newValue; lock.unlock() }
+        }
+    }
+
+    /// What an error may say in a log line. A decoding error's details can
+    /// quote the file it read (which holds the device token), so only its
+    /// kind is given.
+    static func describe(_ error: Error) -> String {
+        error is DecodingError ? "the file is not valid JSON" : error.localizedDescription
+    }
+
     private func write(_ messageLevel: ApptorLogLevel, _ message: () -> String) {
         guard level != .none, messageLevel >= level else { return }
         sink(messageLevel, message())
@@ -128,11 +152,15 @@ struct SystemNotificationSettings: NotificationSettingsProvider {
 protocol ForegroundTrigger: Sendable {
     /// Calls `onForeground` each time the app comes to the foreground.
     func start(_ onForeground: @escaping @Sendable () -> Void)
+    /// Calls `onActive` each time the app becomes active, which includes the
+    /// moment a system dialog (the notification permission prompt) closes.
+    func startActive(_ onActive: @escaping @Sendable () -> Void)
 }
 
 final class SystemForegroundTrigger: ForegroundTrigger, @unchecked Sendable {
     private let lock = NSLock()
     private var observer: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
 
     func start(_ onForeground: @escaping @Sendable () -> Void) {
         #if canImport(UIKit)
@@ -141,6 +169,16 @@ final class SystemForegroundTrigger: ForegroundTrigger, @unchecked Sendable {
         observer = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
         ) { _ in onForeground() }
+        #endif
+    }
+
+    func startActive(_ onActive: @escaping @Sendable () -> Void) {
+        #if canImport(UIKit)
+        lock.lock(); defer { lock.unlock() }
+        guard activeObserver == nil else { return }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+        ) { _ in onActive() }
         #endif
     }
 }
@@ -199,12 +237,14 @@ protocol InputsStore: Sendable {
 /// onto another device must not bring this device's token with it.
 final class FileInputsStore: InputsStore, @unchecked Sendable {
     static let fileName = "apptor-state.json"
-    private static let log = Logger(subsystem: "ai.apptor.push", category: "state")
 
     private let url: () throws -> URL
+    private let log: @Sendable () -> ApptorLogger
 
-    init(url: @escaping () throws -> URL = FileInputsStore.defaultURL) {
+    init(url: @escaping () throws -> URL = FileInputsStore.defaultURL,
+         log: @escaping @Sendable () -> ApptorLogger = { .shared }) {
         self.url = url
+        self.log = log
     }
 
     static func defaultURL() throws -> URL {
@@ -220,7 +260,7 @@ final class FileInputsStore: InputsStore, @unchecked Sendable {
         do {
             return try JSONDecoder().decode(StoredInputs.self, from: data)
         } catch {
-            Self.log.error("push state file unreadable, starting over: \(error.localizedDescription, privacy: .public)")
+            log().error("push state file unreadable, starting over: \(ApptorLogger.describe(error))")
             return StoredInputs()
         }
     }
@@ -234,7 +274,7 @@ final class FileInputsStore: InputsStore, @unchecked Sendable {
             values.isExcludedFromBackup = true
             try url.setResourceValues(values)
         } catch {
-            Self.log.error("push state not saved: \(error.localizedDescription, privacy: .public)")
+            log().error("push state not saved: \(ApptorLogger.describe(error))")
         }
     }
 }
@@ -268,12 +308,14 @@ protocol PendingLogoutStore: Sendable {
 /// recorded. Excluded from backup.
 final class FilePendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
     static let fileName = "apptor-pending-logout.json"
-    private static let log = Logger(subsystem: "ai.apptor.push", category: "state")
 
     private let url: () throws -> URL
+    private let log: @Sendable () -> ApptorLogger
 
-    init(url: @escaping () throws -> URL = FilePendingLogoutStore.defaultURL) {
+    init(url: @escaping () throws -> URL = FilePendingLogoutStore.defaultURL,
+         log: @escaping @Sendable () -> ApptorLogger = { .shared }) {
         self.url = url
+        self.log = log
     }
 
     static func defaultURL() throws -> URL {
@@ -301,7 +343,7 @@ final class FilePendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
             values.isExcludedFromBackup = true
             try url.setResourceValues(values)
         } catch {
-            Self.log.error("pending logout not saved: \(error.localizedDescription, privacy: .public)")
+            log().error("pending logout not saved: \(ApptorLogger.describe(error))")
         }
     }
 

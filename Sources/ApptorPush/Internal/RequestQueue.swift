@@ -1,6 +1,5 @@
 import ApptorPushCore
 import Foundation
-import os
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -80,7 +79,8 @@ actor RequestQueue {
         var request: QueuedRequest
     }
 
-    private static let log = Logger(subsystem: "ai.apptor.push", category: "queue")
+    /// The SDK's logger: silent at `.none`, never given a token.
+    private let log: @Sendable () -> ApptorLogger
 
     private let fileURL: URL
     private let sender: RequestSender?
@@ -126,7 +126,8 @@ actor RequestQueue {
         onAnswer: AnswerHandler? = nil,
         onDropped: DropHandler? = nil,
         willFlush: (@Sendable () async -> Void)? = nil,
-        read: @escaping @Sendable (URL) throws -> Data? = { try RequestQueue.readFile($0) }
+        read: @escaping @Sendable (URL) throws -> Data? = { try RequestQueue.readFile($0) },
+        log: @escaping @Sendable () -> ApptorLogger = { .shared }
     ) {
         self.fileURL = fileURL
         self.sender = sender
@@ -136,12 +137,13 @@ actor RequestQueue {
         self.onDropped = onDropped
         self.willFlush = willFlush
         self.read = read
+        self.log = log
         self.entries = []
-        if let stored = try? Self.load(fileURL, read: read) {
+        if let stored = try? Self.load(fileURL, read: read, log: log()) {
             entries = stored
             loaded = true
         } else {
-            Self.log.error("push queue file cannot be read yet (device locked since restart); keeping it as it is")
+            log().error("push queue file cannot be read yet (device locked since restart); keeping it as it is")
         }
     }
 
@@ -170,7 +172,7 @@ actor RequestQueue {
         switch request {
         case let .register(new):
             guard Self.registerBody(new) != nil else {
-                Self.log.error("push register not queued: it needs a token (at most 4096), tokenType apns, apnsEnvironment sandbox|production, and a customerId of at most 255")
+                log().error("push register not queued: it needs a token (at most 4096), tokenType apns, apnsEnvironment sandbox|production, and a customerId of at most 255")
                 return false
             }
             if entries.contains(where: { Self.deviceWrite($0.request, of: new.installationId).map { $0 >= new.seq } ?? false }) {
@@ -194,7 +196,7 @@ actor RequestQueue {
     /// enqueued meanwhile into it (newer than anything in the file).
     private func ensureLoaded() -> Bool {
         guard !loaded else { return true }
-        guard let stored = try? Self.load(fileURL, read: read) else { return false }
+        guard let stored = try? Self.load(fileURL, read: read, log: log()) else { return false }
         let meanwhile = entries
         entries = stored
         loaded = true
@@ -342,7 +344,7 @@ actor RequestQueue {
             result.sent += count
         case .drop:
             result.dropped += count
-            Self.log.error("push request dropped by the server (400/401/413)")
+            log().error("push request dropped by the server (400/401/413)")
         case .retry:
             result.retryLater = true
             return false
@@ -494,12 +496,12 @@ actor RequestQueue {
 
     /// Throws only when the file exists but cannot be read; a corrupt file
     /// starts empty.
-    private static func load(_ url: URL, read: (URL) throws -> Data?) throws -> [Entry] {
+    private static func load(_ url: URL, read: (URL) throws -> Data?, log: ApptorLogger) throws -> [Entry] {
         guard let data = try read(url) else { return [] }
         do {
             return try JSONDecoder().decode([Entry].self, from: data)
         } catch {
-            log.error("push queue file unreadable, starting empty: \(error.localizedDescription, privacy: .public)")
+            log.error("push queue file unreadable, starting empty: \(ApptorLogger.describe(error))")
             return []
         }
     }
@@ -517,7 +519,7 @@ actor RequestQueue {
             var url = fileURL
             try url.setResourceValues(values)
         } catch {
-            Self.log.error("push queue not saved: \(error.localizedDescription, privacy: .public)")
+            log().error("push queue not saved: \(ApptorLogger.describe(error))")
         }
     }
 }

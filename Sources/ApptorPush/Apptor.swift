@@ -34,6 +34,15 @@ public enum Apptor {
         client.setPushConsent(enabled)
     }
 
+    /// Re-reads the notification permission and registers it when it
+    /// changed. Call it from the `requestAuthorization` completion handler:
+    /// the backend sends only to devices whose permission is on. The SDK also
+    /// checks each time the app becomes active, so this only makes the grant
+    /// reach the backend sooner. Never sends an unchanged state.
+    public static func refreshPermission() {
+        client.refreshPermission()
+    }
+
     /// The APNs device token, exactly as iOS gave it to the app.
     public static func setDeviceToken(_ token: Data) {
         client.setDeviceToken(token)

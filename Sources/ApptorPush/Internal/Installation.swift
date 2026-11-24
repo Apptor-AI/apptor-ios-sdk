@@ -1,5 +1,4 @@
 import Foundation
-import os
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -35,7 +34,6 @@ final class Installation {
     /// One lock for every instance: they may share a store.
     private static let lock = NSLock()
 
-    private static let log = Logger(subsystem: "ai.apptor.push", category: "installation")
 
     private let store: SecureStore
     private let marker: MarkerStore
@@ -105,7 +103,7 @@ final class Installation {
         let data = try store.data(for: Self.keychainKey)
         if markerPresent(), let data {
             if let stored = try? JSONDecoder().decode(Stored.self, from: data) { return stored }
-            Self.log.error("installation keychain item unreadable, starting a new installation")
+            ApptorLogger.shared.error("installation keychain item unreadable, starting a new installation")
         }
         // Fresh install (no marker), or no item, or a corrupt item.
         let fresh = Stored(id: UUID(), seq: 0)
@@ -123,7 +121,7 @@ final class Installation {
             try marker.create()
             legacyDefaults.removeObject(forKey: Self.legacyMarkerKey)
         } catch {
-            Self.log.error("installation marker not migrated: \(error.localizedDescription, privacy: .public)")
+            ApptorLogger.shared.error("installation marker not migrated: \(ApptorLogger.describe(error))")
         }
         return true
     }

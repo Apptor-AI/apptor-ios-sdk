@@ -151,8 +151,12 @@ final class LogCapture: @unchecked Sendable {
 
 final class ManualForeground: ForegroundTrigger, @unchecked Sendable {
     private let handler = Box<(@Sendable () -> Void)?>(nil)
+    private let activeHandler = Box<(@Sendable () -> Void)?>(nil)
     func start(_ onForeground: @escaping @Sendable () -> Void) { handler.value = onForeground }
+    func startActive(_ onActive: @escaping @Sendable () -> Void) { activeHandler.value = onActive }
     func fire() { handler.value?() }
+    /// The app became active (e.g. the permission dialog was dismissed).
+    func fireActive() { activeHandler.value?() }
 }
 
 struct FixedNotificationSettings: NotificationSettingsProvider {
@@ -239,13 +243,14 @@ final class Harness: @unchecked Sendable {
 
     func options(
         baseURL: URL?? = .none,
-        authHandler: (@Sendable (String) async -> String?)? = nil
+        authHandler: (@Sendable (String) async -> String?)? = nil,
+        logLevel: ApptorLogLevel = .debug
     ) -> ApptorOptions {
         ApptorOptions(
             environment: .production,
             baseURL: baseURL ?? server.baseURL,
             authHandler: authHandler,
-            logLevel: .debug
+            logLevel: logLevel
         )
     }
 
@@ -523,12 +528,14 @@ final class Harness: @unchecked Sendable {
         _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
             .resyncSeq(answered: 1999, ifNewestIs: 0)
         let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
         h.server.setResponder { req, _ in
             req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 3)
         }
         client.logout()
         await client.idle()
-        #expect(h.server.logouts.map(\.seq) == [2002, 4])
+        #expect(h.server.logouts.map(\.seq) == [2003, 4])
     }
 
     /// A backend that orders writes by seq like the real one: a write
@@ -635,6 +642,8 @@ final class Harness: @unchecked Sendable {
     @Test func aStaleLogoutIsResentOnceWithTheResyncedSeq() async throws {
         let h = Harness()
         let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
         h.server.setResponder { req, _ in
             req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 90)
         }
@@ -642,7 +651,7 @@ final class Harness: @unchecked Sendable {
         await client.idle()
         let logouts = h.server.logouts
         #expect(logouts.count == 2)
-        #expect(logouts[0].seq == 2)
+        #expect(logouts[0].seq == 3)
         #expect(logouts[1].seq == 91)
         // The register that follows a logout is sent after it.
         #expect((h.server.registers.last?.seq ?? 0) > 91)
@@ -690,7 +699,7 @@ final class Harness: @unchecked Sendable {
         #expect(h.server.registers.last?.json["customerId"] == nil)
     }
 
-    @Test func everyLogoutIsFollowedByARegisterEvenWhenNothingChanged() async throws {
+    @Test func aLogoutWithNoCustomerSetIsANoOp() async throws {
         let h = Harness()
         let client = await h.started()
         client.logout()
@@ -698,8 +707,30 @@ final class Harness: @unchecked Sendable {
         client.logout()
         await client.idle()
 
-        #expect(order(h.server) == "RLRLR")
-        #expect(h.server.requests.map(\.seq) == [1, 2, 3, 4, 5])
+        #expect(order(h.server) == "R")
+        #expect(h.pendingLogout.stored.value == nil)
+        #expect(h.logs.messages(.info).contains { $0.contains("no customer") })
+    }
+
+    @Test func aConfirmedLogoutAlwaysRegistersAgainEvenWhenTheStateIsUnchanged() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        // The logout is owed (keychain locked), and the same customer signs
+        // in again before it goes out: the state equals the last register.
+        h.secure.locked = true
+        client.logout()
+        client.setCustomer("C1")
+        await client.idle()
+        #expect(order(h.server) == "RR")
+
+        h.secure.locked = false
+        h.foreground.fire()
+        await client.idle()
+        // The server cleared the device on logout, so it is registered again.
+        #expect(order(h.server) == "RRLR")
+        #expect(h.server.registers.last?.json["customerId"] as? String == "C1")
         #expect(h.server.registers.last?.json["token"] as? String == "ab01")
     }
 
@@ -792,6 +823,74 @@ final class Harness: @unchecked Sendable {
         let after = try #require(h.server.registers.last)
         #expect(after.seq == 4)
         #expect(after.json["customerId"] == nil)
+    }
+
+    // MARK: Permission changes
+
+    @Test func aPermissionGrantIsRegisteredWhenTheAppBecomesActive() async throws {
+        let h = Harness()
+        h.allowed.value = false
+        let client = await h.started()
+        h.allowed.value = true // the user answered the permission dialog
+        h.foreground.fireActive()
+        await client.idle()
+        #expect(h.server.registers.map { $0.json["osPushAllowed"] as? Bool } == [false, true])
+
+        h.foreground.fireActive() // unchanged: nothing is sent
+        await client.idle()
+        #expect(h.server.registers.count == 2)
+    }
+
+    @Test func becomingActiveNeverTriggersThe24HourResend() async throws {
+        let h = Harness()
+        let client = await h.started()
+        h.clock.value = h.clock.value.addingTimeInterval(25 * 3600)
+        h.foreground.fireActive()
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+    }
+
+    @Test func becomingActiveBeforeAnyRegisterSendsNothing() async throws {
+        let h = Harness()
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        h.foreground.fireActive()
+        await client.idle()
+        #expect(h.server.requests.isEmpty)
+    }
+
+    @Test func refreshPermissionRegistersOnlyAChange() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.refreshPermission()
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+
+        h.allowed.value = false
+        client.refreshPermission()
+        await client.idle()
+        #expect(h.server.registers.map { $0.json["osPushAllowed"] as? Bool } == [true, false])
+    }
+
+    // MARK: Logging
+
+    @Test func theQueueLogsThroughTheSDKLogger() async throws {
+        let h = Harness { req, _ in req.path == "devices" ? (400, Data()) : StubServer.applied(req) }
+        _ = await h.started()
+        #expect(h.logs.messages(.error).contains { $0.contains("dropped") })
+    }
+
+    @Test func logLevelNoneSilencesEverything() async throws {
+        let h = Harness { req, _ in req.path == "devices" ? (400, Data()) : StubServer.applied(req) }
+        let client = h.client()
+        client.logout() // before initialize: would warn
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(logLevel: .none))
+        client.setCustomer("")
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await client.idle()
+        #expect(h.server.registers.count == 1)
+        // Only the call made before initialize, at the default level.
+        #expect(h.logs.all.count == 1)
     }
 
     @Test func aHugeStoredSeqIsNotResyncedPastTheBackendMaximum() async throws {
@@ -943,6 +1042,21 @@ final class Harness: @unchecked Sendable {
         #expect(last["token"] as? String == "ee")
         #expect(last["customerId"] as? String == "C1")
         #expect(last["pushConsent"] as? Bool == true)
+    }
+
+    @Test func aCorruptStateFileIsLoggedWithoutItsContents() throws {
+        let url = temporaryDirectory().appendingPathComponent(FileInputsStore.fileName)
+        try Data(#"{"token":"secretpushtoken0123","pushConsent":"#.utf8).write(to: url)
+        let logs = LogCapture()
+        let store = FileInputsStore(url: { url }, log: { ApptorLogger(level: .debug, sink: logs.sink) })
+        #expect(try store.load() == StoredInputs())
+        #expect(logs.messages(.error).count == 1)
+        #expect(!logs.all.contains { $0.contains("secretpushtoken") })
+
+        let silent = LogCapture()
+        let quiet = FileInputsStore(url: { url }, log: { ApptorLogger(level: .none, sink: silent.sink) })
+        _ = try quiet.load()
+        #expect(silent.all.isEmpty)
     }
 
     @Test func fileInputsStoreReadsWhatItSavedAndIsExcludedFromBackup() throws {

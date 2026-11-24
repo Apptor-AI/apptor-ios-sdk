@@ -13,6 +13,9 @@ final class ApptorClient: Sendable {
         case setPushConsent(Bool)
         case setDeviceToken(Data)
         case foreground
+        /// The app became active, or the app called `refreshPermission`: the
+        /// notification permission may have changed.
+        case permissionMaybeChanged
         /// A tap on an Apptor notification.
         case opened(deliveryId: UUID)
         /// The queue is about to send: a good moment for a pending logout.
@@ -59,6 +62,7 @@ final class ApptorClient: Sendable {
     func logout() { post(.logout) }
     func setPushConsent(_ enabled: Bool) { post(.setPushConsent(enabled)) }
     func setDeviceToken(_ token: Data) { post(.setDeviceToken(token)) }
+    func refreshPermission() { post(.permissionMaybeChanged) }
 
     /// A notification tap. False when the notification is not Apptor's.
     /// Otherwise queues `opened`, then gives the link to the app's
@@ -197,6 +201,7 @@ actor ApptorEngine {
         case .foreground:
             if case let .running(r) = phase { await sendSavedEvents(r) }
             await registerIfNeeded(periodic: true)
+        case .permissionMaybeChanged: await permissionMaybeChanged()
         case let .opened(deliveryId): await opened(deliveryId)
         case .flushing: if case let .running(r) = phase { await sendPendingLogout(r) }
         case let .answer(request, answer): await handle(answer, to: request)
@@ -218,6 +223,7 @@ actor ApptorEngine {
             return
         }
         log.level = options.logLevel
+        ApptorLogger.setSharedLevel(options.logLevel)
         let appKey = appKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !appKey.isEmpty else {
             log.error("Apptor.initialize: the app key is empty. Push is off; nothing will be sent.")
@@ -257,7 +263,8 @@ actor ApptorEngine {
             backoff: deps.backoff,
             onAnswer: { request, answer in post(.answer(request, answer)) },
             onDropped: { request in post(.dropped(request)) },
-            willFlush: { post(.flushing) }
+            willFlush: { post(.flushing) },
+            log: { log }
         )
         let running = Running(
             appKey: appKey, baseURL: baseURL, options: options, installation: installation,
@@ -268,6 +275,7 @@ actor ApptorEngine {
         await recoverLostLogoutAnswer(queue)
         writeSharedConfig(running)
         deps.foreground.start { post(.foreground) }
+        deps.foreground.startActive { post(.permissionMaybeChanged) }
         #if canImport(UIKit)
         await queue.flushOnForeground()
         #endif
@@ -320,6 +328,10 @@ actor ApptorEngine {
     /// cleared locally at once, or as soon as the saved state is readable.
     private func logout() async {
         guard started("logout") != nil else { return }
+        if loadInputs(), inputs.customerId == nil, !(pendingLogout()?.blocksRegisters ?? false) {
+            log.info("Apptor.logout: no customer is set; nothing to do")
+            return
+        }
         var pending = pendingLogout() ?? PendingLogout()
         pending.sendLogout = true
         if loadInputs() {
@@ -414,6 +426,16 @@ actor ApptorEngine {
         }
         inputs.token = token.map { String(format: "%02x", $0) }.joined()
         deps.inputs.save(inputs)
+        await registerIfNeeded(periodic: false)
+    }
+
+    /// Registers when iOS's notification permission differs from what was
+    /// last sent. Never the 24 h resend, and nothing before a first register.
+    private func permissionMaybeChanged() async {
+        guard case .running = phase, loadInputs(), let last = inputs.lastSent else { return }
+        let allowed = await deps.notificationSettings.pushAllowed()
+        guard allowed != last.osPushAllowed else { return }
+        log.info("the notification permission changed; registering it")
         await registerIfNeeded(periodic: false)
     }
 
