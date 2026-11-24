@@ -241,13 +241,19 @@ final class FileInputsStore: InputsStore, @unchecked Sendable {
 
 // MARK: - A logout that could not be sent or applied yet
 
-/// A logout the SDK still owes: `sendLogout` while the installation id was
-/// unreadable (keychain locked), `clearCustomer` while the saved state was
-/// unreadable. Holds no personal data.
+/// A logout the SDK still owes or has not seen confirmed: `sendLogout` until
+/// it is queued (the installation id may be unreadable, keychain locked),
+/// `clearCustomer` while the saved state was unreadable, `logoutInFlight`
+/// (its seq) from when it is queued until its answer confirms it. No register
+/// is queued while `sendLogout` or `logoutInFlight` is set. Holds no personal
+/// data.
 struct PendingLogout: Codable, Equatable, Sendable {
     var sendLogout = false
     var clearCustomer = false
-    var isEmpty: Bool { !sendLogout && !clearCustomer }
+    var logoutInFlight: Int64? = nil
+    var isEmpty: Bool { !sendLogout && !clearCustomer && logoutInFlight == nil }
+    /// A logout is owed or not yet confirmed: registers wait for it.
+    var blocksRegisters: Bool { sendLogout || logoutInFlight != nil }
 }
 
 protocol PendingLogoutStore: Sendable {

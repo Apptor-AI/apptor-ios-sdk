@@ -637,6 +637,133 @@ final class Harness: @unchecked Sendable {
         #expect((h.server.registers.last?.seq ?? 0) > 91)
     }
 
+    // MARK: Logout confirmed before anything follows it
+
+    /// The paths in the order the server received them: `R` register, `L` logout.
+    private func order(_ server: StubServer) -> String {
+        server.requests.compactMap { $0.path == "devices" ? "R" : $0.path.hasSuffix("/logout") ? "L" : nil }.joined()
+    }
+
+    @Test func aLogoutAnsweredBelowWithACustomerSetIsResentBeforeTheRegister() async throws {
+        // The server refuses every logout and answers a fixed lower seq (1).
+        let h = Harness { req, _ in
+            req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 1)
+        }
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        client.logout()
+        await client.idle()
+
+        #expect(h.server.logouts.map(\.seq) == [3, 2]) // resent once with the resynced seq
+        #expect(order(h.server) == "RRLLR")
+        let after = try #require(h.server.registers.last)
+        #expect(after.seq == 3)
+        #expect(after.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
+    }
+
+    @Test func aStaleLogoutWithACustomerSetIsResentBeforeTheRegister() async throws {
+        let h = Harness { req, _ in
+            req.path == "devices" ? StubServer.applied(req) : StubServer.answer(req, seq: 90)
+        }
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        client.logout()
+        await client.idle()
+
+        #expect(h.server.logouts.map(\.seq) == [3, 91])
+        #expect(order(h.server) == "RRLLR")
+        #expect(h.server.registers.last?.seq == 92)
+        #expect(h.server.registers.last?.json["customerId"] == nil)
+    }
+
+    @Test func everyLogoutIsFollowedByARegisterEvenWhenNothingChanged() async throws {
+        let h = Harness()
+        let client = await h.started()
+        client.logout()
+        await client.idle()
+        client.logout()
+        await client.idle()
+
+        #expect(order(h.server) == "RLRLR")
+        #expect(h.server.requests.map(\.seq) == [1, 2, 3, 4, 5])
+        #expect(h.server.registers.last?.json["token"] as? String == "ab01")
+    }
+
+    @Test func aDroppedLogoutIsStillFollowedByARegister() async throws {
+        let h = Harness { req, _ in req.path == "devices" ? StubServer.applied(req) : (400, Data()) }
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        client.logout()
+        await client.idle()
+
+        #expect(order(h.server) == "RRLR")
+        #expect(h.server.registers.last?.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
+    }
+
+    @Test func aLogoutAnsweredWithoutASeqIsConfirmed() async throws {
+        let h = Harness { req, _ in req.path == "devices" ? StubServer.applied(req) : (202, Data()) }
+        let client = await h.started()
+        client.setCustomer("C1")
+        await client.idle()
+        client.logout()
+        await client.idle()
+
+        #expect(order(h.server) == "RRLR")
+        #expect(h.server.registers.last?.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
+    }
+
+    @Test func aLogoutWhoseAnswerWasLostIsSentAgainOnTheNextLaunch() async throws {
+        let h = Harness()
+        let first = await h.started()
+        first.setCustomer("C1")
+        await first.idle()
+        // The previous process cleared the customer, sent logout 3 and died
+        // before its answer was handled: in flight, but no longer queued.
+        h.inputs.stored.mutate { $0.customerId = nil }
+        h.pendingLogout.stored.value = PendingLogout(logoutInFlight: 3)
+        _ = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
+            .nextSeq()
+        let before = h.server.requests.count
+
+        let second = h.client()
+        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await second.idle()
+        let sent = Array(h.server.requests.dropFirst(before))
+        #expect(sent.map { $0.path == "devices" ? "R" : "L" } == ["L", "R"])
+        #expect(sent.map(\.seq) == [4, 5])
+        #expect(sent.last?.json["customerId"] == nil)
+        #expect(h.pendingLogout.stored.value == nil)
+    }
+
+    @Test func aLogoutStillQueuedFromTheLastLaunchIsNotSentTwice() async throws {
+        let h = Harness()
+        let first = await h.started()
+        first.setCustomer("C1")
+        await first.idle()
+        // Logout 3 is queued and recorded as in flight; the app died before
+        // sending it.
+        h.inputs.stored.mutate { $0.customerId = nil }
+        h.pendingLogout.stored.value = PendingLogout(logoutInFlight: 3)
+        let id = try Installation(store: h.secure, marker: h.marker, legacyDefaults: nil, protectedDataAvailable: { true })
+        let queue = RequestQueue(fileURL: h.dir.appendingPathComponent("queue.json"))
+        await queue.enqueue(.logout(LogoutRequest(installationId: try id.id(), seq: try id.nextSeq())))
+        let before = h.server.requests.count
+
+        let second = h.client()
+        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await second.idle()
+        let sent = Array(h.server.requests.dropFirst(before))
+        #expect(sent.map { $0.path == "devices" ? "R" : "L" } == ["L", "R"])
+        #expect(sent.map(\.seq) == [3, 4])
+        #expect(h.pendingLogout.stored.value == nil)
+    }
+
     @Test func aHugeStoredSeqIsNotResyncedPastTheBackendMaximum() async throws {
         let h = Harness { req, _ in StubServer.answer(req, seq: ApptorEngine.maxSeq) }
         _ = await h.started()

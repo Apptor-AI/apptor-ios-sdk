@@ -69,8 +69,11 @@ actor RequestQueue {
     static let eventsPerRequest = 50
 
     typealias IdentityProvider = @Sendable (RegisterRequest) async -> String?
-    /// Told about every device write that went through, with its answer.
-    typealias AnswerHandler = @Sendable (QueuedRequest, DeviceAnswer) async -> Void
+    /// Told about every device write that went through, with its answer
+    /// (nil when the body is empty or has no usable seq).
+    typealias AnswerHandler = @Sendable (QueuedRequest, DeviceAnswer?) async -> Void
+    /// Told about every device write the server refused for good (Drop).
+    typealias DropHandler = @Sendable (QueuedRequest) async -> Void
 
     private struct Entry: Codable, Equatable {
         var id: UUID
@@ -84,6 +87,7 @@ actor RequestQueue {
     private let identity: IdentityProvider
     private let backoff: @Sendable (Int) -> TimeInterval
     private let onAnswer: AnswerHandler?
+    private let onDropped: DropHandler?
     private let willFlush: (@Sendable () async -> Void)?
     private let read: @Sendable (URL) throws -> Data?
     /// False while the queue file exists but cannot be read (before the first
@@ -120,6 +124,7 @@ actor RequestQueue {
         identity: @escaping IdentityProvider = { _ in nil },
         backoff: @escaping @Sendable (Int) -> TimeInterval = { RequestQueue.defaultBackoff($0) },
         onAnswer: AnswerHandler? = nil,
+        onDropped: DropHandler? = nil,
         willFlush: (@Sendable () async -> Void)? = nil,
         read: @escaping @Sendable (URL) throws -> Data? = { try RequestQueue.readFile($0) }
     ) {
@@ -128,6 +133,7 @@ actor RequestQueue {
         self.identity = identity
         self.backoff = backoff
         self.onAnswer = onAnswer
+        self.onDropped = onDropped
         self.willFlush = willFlush
         self.read = read
         self.entries = []
@@ -220,6 +226,7 @@ actor RequestQueue {
                 guard let registerBody = Self.registerBody(request) else {
                     // Queued by an older build; the backend would answer 400.
                     _ = record(.drop, for: [entry.id], into: &result)
+                    await onDropped?(entry.request)
                     continue
                 }
                 (path, body, token) = ("devices", registerBody, await identity(request))
@@ -233,9 +240,10 @@ actor RequestQueue {
                 result.registerResponse = try? JSONDecoder().decode(RegisterResponse.self, from: data)
             }
             guard record(answer, for: [entry.id], into: &result) else { return result }
-            if case let .ok(data) = answer, let onAnswer,
-               let decoded = try? JSONDecoder().decode(DeviceAnswer.self, from: data) {
-                await onAnswer(entry.request, decoded)
+            switch answer {
+            case let .ok(data): await onAnswer?(entry.request, try? JSONDecoder().decode(DeviceAnswer.self, from: data))
+            case .drop: await onDropped?(entry.request)
+            case .retry: break
             }
         }
 

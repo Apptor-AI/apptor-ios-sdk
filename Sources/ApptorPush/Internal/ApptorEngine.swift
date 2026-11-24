@@ -17,7 +17,10 @@ final class ApptorClient: Sendable {
         case opened(deliveryId: UUID)
         /// The queue is about to send: a good moment for a pending logout.
         case flushing
-        case answer(QueuedRequest, DeviceAnswer)
+        /// A device write's answer; nil when it carried no usable seq.
+        case answer(QueuedRequest, DeviceAnswer?)
+        /// A device write the server refused for good (Drop).
+        case dropped(QueuedRequest)
         case barrier(CheckedContinuation<Void, Never>)
     }
 
@@ -131,6 +134,13 @@ final class ApptorClient: Sendable {
 ///   refused. Either way the counter becomes stored+1 and the current state
 ///   is sent once more. An equal answer is the applied write (the backend
 ///   echoes the applied seq).
+/// - A logout is confirmed before anything follows it. While one is owed or
+///   in flight (`PendingLogout.logoutInFlight`) no register is queued, so its
+///   answer is still the newest write and a mismatch can be resent once (in
+///   `required` identity mode only a logout unlinks the customer). Once it is
+///   confirmed (applied, resent once, answered without a seq, or dropped) the
+///   current state is always registered again, changed or not: the backend
+///   cleared the device's token on logout.
 actor ApptorEngine {
     static let sdkVersion = "0.1.0"
     static let resendInterval: TimeInterval = 24 * 60 * 60
@@ -184,6 +194,8 @@ actor ApptorEngine {
         case let .opened(deliveryId): await opened(deliveryId)
         case .flushing: if case let .running(r) = phase { await sendPendingLogout(r) }
         case let .answer(request, answer): await handle(answer, to: request)
+        case let .dropped(request):
+            if case let .running(r) = phase, case let .logout(sent) = request { await logoutConfirmed(sent, r) }
         case let .barrier(done): done.resume()
         }
     }
@@ -238,6 +250,7 @@ actor ApptorEngine {
             },
             backoff: deps.backoff,
             onAnswer: { request, answer in post(.answer(request, answer)) },
+            onDropped: { request in post(.dropped(request)) },
             willFlush: { post(.flushing) }
         )
         let running = Running(
@@ -246,6 +259,7 @@ actor ApptorEngine {
         )
         phase = .running(running)
         _ = loadInputs()
+        await recoverLostLogoutAnswer(queue)
         writeSharedConfig(running)
         deps.foreground.start { post(.foreground) }
         #if canImport(UIKit)
@@ -309,13 +323,14 @@ actor ApptorEngine {
             pending.clearCustomer = true
         }
         deps.pendingLogout.save(pending)
-        // The backend clears the device on logout; the device stays
-        // registered, now without a customer (registerIfNeeded sends the
-        // logout first).
+        // Queues the owed logout. The device stays registered, now without a
+        // customer: once the logout is confirmed it is registered again.
         await registerIfNeeded(periodic: false)
     }
 
-    /// Sends the recorded logout, before any register that follows it.
+    /// Queues the owed logout with the next seq and records it as in flight.
+    /// It stays owed until it is queued, so a locked keychain or a crash
+    /// before that leaves it for the next call or launch.
     private func sendPendingLogout(_ r: Running) async {
         guard var pending = deps.pendingLogout.load(), pending.sendLogout else { return }
         let request: LogoutRequest
@@ -325,10 +340,43 @@ actor ApptorEngine {
             log.warning("Apptor.logout: the installation id is unavailable (\(error.localizedDescription)); the logout is kept and sent later")
             return
         }
-        await r.queue.enqueue(.logout(request))
+        guard await r.queue.enqueue(.logout(request)) else {
+            log.warning("Apptor.logout: the logout could not be queued; it is kept and sent later")
+            return
+        }
         pending.sendLogout = false
-        pending.isEmpty ? deps.pendingLogout.clear() : deps.pendingLogout.save(pending)
+        pending.logoutInFlight = request.seq
+        deps.pendingLogout.save(pending)
     }
+
+    /// A logout recorded as in flight that is no longer queued went out, but
+    /// its answer was never handled (the process died first). Its outcome is
+    /// unknown, so it is owed again; a second logout does no harm.
+    private func recoverLostLogoutAnswer(_ queue: RequestQueue) async {
+        guard var pending = deps.pendingLogout.load(), let seq = pending.logoutInFlight else { return }
+        let stillQueued = await queue.pending.contains {
+            if case let .logout(l) = $0 { return l.seq == seq } else { return false }
+        }
+        guard !stillQueued else { return }
+        pending.logoutInFlight = nil
+        pending.sendLogout = true
+        deps.pendingLogout.save(pending)
+    }
+
+    /// The logout `sent` is settled: applied, resent once already, answered
+    /// without a seq, or refused for good. Registers the current state again,
+    /// changed or not.
+    private func logoutConfirmed(_ sent: LogoutRequest, _ r: Running) async {
+        guard var pending = deps.pendingLogout.load(), pending.logoutInFlight == sent.seq else {
+            return // not the logout in flight: a newer logout decides
+        }
+        pending.logoutInFlight = nil
+        pending.isEmpty ? deps.pendingLogout.clear() : deps.pendingLogout.save(pending)
+        await registerIfNeeded(periodic: false, force: true)
+    }
+
+    /// A logout is owed or not yet confirmed: registers wait for it.
+    private var logoutUnconfirmed: Bool { deps.pendingLogout.load()?.blocksRegisters ?? false }
 
     private func setPushConsent(_ enabled: Bool) async {
         guard running("setPushConsent") != nil else { return }
@@ -414,11 +462,16 @@ actor ApptorEngine {
     }
 
     /// Registers when the state changed, or (`periodic`) when the last
-    /// register is 24 h old.
-    private func registerIfNeeded(periodic: Bool) async {
+    /// register is 24 h old, or (`force`, after a logout) always. Never while
+    /// a logout is owed or unconfirmed: its confirmation registers.
+    private func registerIfNeeded(periodic: Bool, force: Bool = false) async {
         guard case let .running(r) = phase else { return }
         await sendPendingLogout(r)
         guard loadInputs() else { return }
+        guard !logoutUnconfirmed else {
+            log.debug("a logout is not confirmed yet; the register follows it")
+            return
+        }
         let state = await currentState(r)
         guard state.token != nil else {
             log.debug("no device token yet; the register waits for Apptor.setDeviceToken")
@@ -437,7 +490,7 @@ actor ApptorEngine {
             // A clock moved back counts as due rather than never.
             return elapsed >= Self.resendInterval || elapsed < 0
         }()
-        guard changed || due else { return }
+        guard changed || due || force else { return }
         await enqueueRegister(r, id: id, state: state, isResync: false) { try r.installation.nextSeq() }
     }
 
@@ -463,14 +516,16 @@ actor ApptorEngine {
 
     // MARK: - Answers
 
-    private func handle(_ answer: DeviceAnswer, to request: QueuedRequest) async {
+    private func handle(_ answer: DeviceAnswer?, to request: QueuedRequest) async {
         guard case let .running(r) = phase, loadInputs() else { return }
         switch request {
         case let .register(sent):
+            guard let answer else { return }
             if answer.identity == "anonymous", Self.customer(sent.state.customerId) != nil {
                 log.warning("a customer is set but the backend answered identity \"anonymous\": the auth handler returned no identity token, the token expired, or it was signed with a key this app does not know")
             }
             guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
+            guard !logoutUnconfirmed else { return } // the logout goes first; its confirmation registers
             log.info("register not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(answer.seq + 1)")
             let state = await currentState(r)
             guard state.token != nil else { return }
@@ -478,27 +533,34 @@ actor ApptorEngine {
                 try r.installation.resyncSeq(answered: answer.seq, ifNewestIs: sent.seq)
             }
         case let .logout(sent):
-            guard shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) else { return }
-            log.info("logout not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(answer.seq + 1)")
-            do {
-                guard let seq = try r.installation.resyncSeq(answered: answer.seq, ifNewestIs: sent.seq) else {
-                    return // a newer write decides
-                }
-                await r.queue.enqueue(.logout(LogoutRequest(installationId: sent.installationId, seq: seq, isResync: true)))
-            } catch {
-                log.error("the installation seq is unavailable (\(error.localizedDescription)); the logout was not sent again")
-                return
-            }
-            // The resent logout replaces any register queued behind it, and
-            // clears the device again: register the current state after it.
-            let state = await currentState(r)
-            guard state.token != nil else { return }
-            await enqueueRegister(r, id: sent.installationId, state: state, isResync: true) {
-                try r.installation.nextSeq()
-            }
+            await handleLogoutAnswer(answer, to: sent, r)
         case .event:
             return
         }
+    }
+
+    /// The answer to a logout. Only the logout in flight counts. A mismatch
+    /// is resent once as a logout, with the guarded resync seq: no register
+    /// was queued behind it, so it is still the newest write. Anything else
+    /// confirms it.
+    private func handleLogoutAnswer(_ answer: DeviceAnswer?, to sent: LogoutRequest, _ r: Running) async {
+        guard var pending = deps.pendingLogout.load(), pending.logoutInFlight == sent.seq else {
+            return // not the logout in flight: a newer logout decides
+        }
+        if let answer, shouldResync(answer.seq, sent: sent.seq, isResync: sent.isResync, installation: sent.installationId, r) {
+            do {
+                if let seq = try r.installation.resyncSeq(answered: answer.seq, ifNewestIs: sent.seq),
+                   await r.queue.enqueue(.logout(LogoutRequest(installationId: sent.installationId, seq: seq, isResync: true))) {
+                    log.info("logout not applied (stored seq \(answer.seq), sent \(sent.seq)); sending again with seq \(seq)")
+                    pending.logoutInFlight = seq
+                    deps.pendingLogout.save(pending)
+                    return
+                }
+            } catch {
+                log.error("the installation seq is unavailable (\(error.localizedDescription)); the logout was not sent again")
+            }
+        }
+        await logoutConfirmed(sent, r)
     }
 
     /// Any mismatch: above the sent seq the write was stale; below it the
