@@ -46,6 +46,7 @@ struct ContentView: View {
         // are read back at launch by ExampleSetup.
         guard ExampleSetup.initializeFromStoredValues() else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            Apptor.refreshPermission() // registers the answer now, not at the next foreground
             DispatchQueue.main.async {
                 status = granted ? "Initialised; registering with APNs" : "Notifications not allowed"
                 if granted { UIApplication.shared.registerForRemoteNotifications() }

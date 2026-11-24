@@ -19,7 +19,23 @@ Apptor.setCustomer("customer-123")
 Apptor.setPushConsent(true)
 // in didRegisterForRemoteNotificationsWithDeviceToken:
 Apptor.setDeviceToken(deviceToken)
+// in the requestAuthorization completion handler:
+Apptor.refreshPermission()
 ```
+
+## Identity token (required by default)
+
+Under the backend's default app setting (`identity_mode = required`), a customer receives pushes only when the SDK sends a valid identity token, so set `ApptorOptions.authHandler`. Only an app whose identity mode is `off` can skip it.
+
+The identity token is a JWT minted by **your own backend** (never by the app):
+
+- signed with **ES256** (P-256) or **RS256**, using a private key whose public half is configured on the Apptor push app (at most two keys, for rotation; `kid` is optional);
+- `sub` = the customer id, exactly the string `authHandler` receives (the id you passed to `setCustomer`, trimmed);
+- `aud` = the **app key id**, as a string or as an array containing it. The app key id is the first 12 characters of the random part of your app key `pk.<env>.<tenant>.<random>`;
+- `iat` and `exp` are required, with `exp - iat` at most **3600 s**; 60 s of clock skew is allowed;
+- no `tenant` claim: a token carrying one is rejected.
+
+The SDK asks `authHandler` for the token right before each register that carries a customer, and waits at most 10 s.
 
 ## Links
 

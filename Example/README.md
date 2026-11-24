@@ -33,7 +33,15 @@ Set `baseURL` explicitly for now. The per-environment URLs behind `ApptorOptions
 
 ## 4. Token hand-off
 
-The SDK never asks iOS for a token and never swizzles. You request notification permission and `registerForRemoteNotifications()` yourself, then pass the token:
+The SDK never asks iOS for a token and never swizzles. You request notification permission and `registerForRemoteNotifications()` yourself, then pass the token. The backend sends only to devices whose notification permission is on. The SDK re-reads the permission each time the app becomes active; also call `Apptor.refreshPermission()` from the `requestAuthorization` completion handler so a grant is registered at once:
+
+```swift
+UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+    Apptor.refreshPermission()
+    if granted { DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() } }
+}
+```
+
 
 ```swift
 func application(_ application: UIApplication,
@@ -93,11 +101,21 @@ The extension downloads the image (at most 8 s), reports the `received` receipt,
 Apptor.setCustomer("customer-123")
 ```
 
-To prove the customer id, supply `authHandler`. It receives the customer id and returns a signed identity token (from your backend), or nil. It is called right before each register that carries a customer, and the SDK waits **at most 10 s**; on timeout the register is sent without a token.
+**Under the backend's default app setting (`identity_mode = required`), a customer receives pushes only when the register carries a valid identity token, so `authHandler` is required.** Without a token, or with an invalid one, the backend answers `identity: "anonymous"`: the device keeps its earlier customer (none for a new device), and the SDK logs a warning. Only an app whose identity mode is set to `off` can skip it.
+
+`authHandler` receives the customer id and returns the identity token, or nil. It is called right before each register that carries a customer, and the SDK waits **at most 10 s**; on timeout the register is sent without a token.
 
 ```swift
 ApptorOptions(authHandler: { customerId in await myBackend.identityToken(for: customerId) })
 ```
+
+The identity token is a JWT minted by **your own backend** (never by the app):
+
+- signed with **ES256** (P-256) or **RS256**, using a private key whose public half is configured on the Apptor push app (at most two keys, for rotation; `kid` is optional);
+- `sub` = the customer id, exactly the string `authHandler` receives (the id you passed to `setCustomer`, trimmed);
+- `aud` = the **app key id**, as a string or as an array containing it. The app key id is the first 12 characters of the random part of your app key `pk.<env>.<tenant>.<random>`;
+- `iat` and `exp` are required, with `exp - iat` at most **3600 s**; 60 s of clock skew is allowed;
+- no `tenant` claim: a token carrying one is rejected.
 
 ## 8. Consent
 
@@ -105,7 +123,7 @@ Marketing push is **off** until you call `Apptor.setPushConsent(true)`. Call it 
 
 ## 9. Logout
 
-`Apptor.logout()` unlinks the customer from the device. The device stays registered (anonymously).
+`Apptor.logout()` unlinks the customer from the device. The device stays registered (anonymously): once the backend confirms the logout, the SDK registers the device again. With no customer set (and no logout still owed) it does nothing.
 
 ## 10. What is collected (privacy)
 

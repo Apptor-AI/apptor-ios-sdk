@@ -23,6 +23,14 @@ public struct ApptorOptions: Sendable {
     /// Returns a signed identity token for the customer id it is given, or nil.
     /// Called right before each register that carries a customer is sent, so
     /// a queued register always gets a fresh token. Sent as `X-Apptor-Identity`.
+    ///
+    /// Required under the backend's default `identity_mode = required`:
+    /// without a valid token the customer is not linked and gets no pushes.
+    /// The token is a JWT minted by the app's own backend: ES256 (P-256) or
+    /// RS256 with a key configured on the push app, `sub` = this customer id,
+    /// `aud` = the app key id (the first 12 characters of the random part of
+    /// `pk.<env>.<tenant>.<random>`), `exp - iat` at most 3600 s, and no
+    /// `tenant` claim. See the README.
     public var authHandler: (@Sendable (String) async -> String?)?
     /// Asked first whenever a notification tap carries a link; return true
     /// when the app opened it itself.
