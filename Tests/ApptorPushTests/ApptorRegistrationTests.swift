@@ -31,16 +31,18 @@ final class StubServer: @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var servers: [String: StubServer] = [:]
 
-    let host = "\(UUID().uuidString.lowercased()).example.invalid"
+    let host: String
     var baseURL: URL { URL(string: "https://\(host)/push/v1")! }
 
     private let lock = NSLock()
     private var recorded: [Request] = []
     private var respond: Responder?
 
-    init(_ respond: Responder? = nil) {
+    /// `host` defaults to a random one; pass the gateway's to catch requests sent without a `baseURL`.
+    init(host: String? = nil, _ respond: Responder? = nil) {
+        self.host = host ?? "\(UUID().uuidString.lowercased()).example.invalid"
         self.respond = respond
-        Self.lock.lock(); Self.servers[host] = self; Self.lock.unlock()
+        Self.lock.lock(); Self.servers[self.host] = self; Self.lock.unlock()
     }
 
     static func server(for host: String?) -> StubServer? {
@@ -1093,16 +1095,17 @@ final class Harness: @unchecked Sendable {
         Apptor.logout()
     }
 
-    @Test func noBaseURLLogsOneErrorAndSendsNothing() async throws {
+    @Test func noBaseURLSendsToThePublicGateway() async throws {
+        let gateway = StubServer(host: "apptor-apim.azure-api.net")
         let h = Harness()
         let client = h.client()
         client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(baseURL: .some(nil)))
         client.setDeviceToken(Data([0xAB, 0x01]))
-        client.setCustomer("C1")
-        client.logout()
         await client.idle()
         #expect(h.server.requests.isEmpty)
-        #expect(h.logs.messages(.error).count == 1)
+        let register = try #require(gateway.registers.first)
+        #expect(register.urlRequest.url?.absoluteString == "https://apptor-apim.azure-api.net/push/v1/devices")
+        #expect(h.logs.messages(.error).isEmpty)
     }
 }
 

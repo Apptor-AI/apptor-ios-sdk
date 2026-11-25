@@ -8,6 +8,8 @@ final class StubProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) -> Result<(Int, Data), Error>)?
     nonisolated(unsafe) static var lastRequest: URLRequest?
     nonisolated(unsafe) static var lastBody: Data?
+    /// Response headers of the next answers.
+    nonisolated(unsafe) static var headers: [String: String]?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -17,7 +19,7 @@ final class StubProtocol: URLProtocol {
         StubProtocol.lastBody = request.httpBody ?? request.httpBodyStream.map(Self.read)
         switch StubProtocol.handler?(request) ?? .success((202, Data("{}".utf8))) {
         case let .success((status, data)):
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: StubProtocol.headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
@@ -50,9 +52,40 @@ final class StubProtocol: URLProtocol {
         return APIClient(baseURL: base, appKey: "pk.dev.cerule.abc", configuration: config)
     }
 
-    func answer(_ status: Int) async -> APIResult {
+    func answer(_ status: Int, retryAfter: String? = nil) async -> APIResult {
         StubProtocol.handler = { _ in .success((status, Data(#"{"ok":1}"#.utf8))) }
+        StubProtocol.headers = retryAfter.map { ["Retry-After": $0] }
+        defer { StubProtocol.headers = nil }
         return await client().post("devices", body: Data("{}".utf8), identity: nil)
+    }
+
+    @Test func tooManyRequestsWithRetryAfterCarriesTheWait() async {
+        #expect(await answer(429, retryAfter: "120") == .retryAfter(120))
+        #expect(await answer(503, retryAfter: "30") == .retryAfter(30))
+    }
+
+    @Test func aRetryAfterOverAnHourIsCappedAtAnHour() async {
+        #expect(await answer(429, retryAfter: "86400") == .retryAfter(3600))
+        #expect(APIClient.maxRetryAfter == 3600)
+    }
+
+    @Test func tooManyRequestsWithoutAUsableRetryAfterIsAPlainRetry() async {
+        for header in [nil, "soon", "-5", "0", "1.5"] as [String?] {
+            #expect(await answer(429, retryAfter: header) == .retry, "Retry-After \(header ?? "none")")
+        }
+    }
+
+    @Test func aRetryAfterOnAnotherStatusIsIgnored() async {
+        #expect(await answer(500, retryAfter: "60") == .retry)
+        #expect(await answer(400, retryAfter: "60") == .drop)
+    }
+
+    @Test func retryAfterIsReadAsSecondsOrAnHTTPDate() {
+        let now = Date(timeIntervalSince1970: 1_445_412_000) // Wed, 21 Oct 2015 07:20:00 GMT
+        #expect(APIClient.retryAfter("Wed, 21 Oct 2015 07:28:00 GMT", now: now) == 480)
+        #expect(APIClient.retryAfter(" 15 ", now: now) == 15)
+        #expect(APIClient.retryAfter("Wed, 21 Oct 2015 07:00:00 GMT", now: now) == nil) // in the past
+        #expect(APIClient.retryAfter(nil, now: now) == nil)
     }
 
     @Test func successIsOkWithTheBody() async {
@@ -105,9 +138,17 @@ final class StubProtocol: URLProtocol {
         #expect(APIClient.timeout == 15)
     }
 
-    @Test func baseURLsAreNotDecidedYet() {
-        #expect(Endpoints.development == nil)
-        #expect(Endpoints.staging == nil)
-        #expect(Endpoints.production == nil)
+    @Test func everyEnvironmentUsesThePublicGateway() {
+        let gateway = URL(string: "https://apptor-apim.azure-api.net/push/v1")!
+        #expect(Endpoints.gateway == gateway)
+        for environment in [ApptorEnvironment.development, .staging, .production] {
+            #expect(Endpoints.url(for: environment) == gateway)
+            #expect(Endpoints.baseURL(for: ApptorOptions(environment: environment)) == gateway)
+        }
+    }
+
+    @Test func anExplicitBaseURLOverridesTheGateway() {
+        let local = URL(string: "http://localhost:3000/push/v1")!
+        #expect(Endpoints.baseURL(for: ApptorOptions(environment: .staging, baseURL: local)) == local)
     }
 }

@@ -40,7 +40,7 @@ With CocoaPods both subspecs build into one module, so the extension also writes
 ## Quick start
 
 ```swift
-Apptor.initialize(appKey: "...", options: ApptorOptions(baseURL: url, appGroup: "group.com.example.app"))
+Apptor.initialize(appKey: "...", options: ApptorOptions(appGroup: "group.com.example.app"))
 Apptor.setCustomer("customer-123")
 Apptor.setPushConsent(true)
 // in didRegisterForRemoteNotificationsWithDeviceToken:
@@ -48,6 +48,10 @@ Apptor.setDeviceToken(deviceToken)
 // in the requestAuthorization completion handler:
 Apptor.refreshPermission()
 ```
+
+The SDK talks to the public push gateway, `https://apptor-apim.azure-api.net/push/v1`, the same address for every environment: the gateway picks dev, staging or production from the app key's prefix (`pk.<env>.…`), so use the app key of the environment you want. `ApptorOptions.environment` is kept for compatibility and changes nothing. Set `ApptorOptions.baseURL` (including its `push/v1` prefix) only to reach another server, such as a backend on your machine.
+
+The gateway rate-limits per app key and IP address. A `429 Too Many Requests` (or a `503`) never loses a request: it stays queued, and nothing is sent until its `Retry-After` has passed (at most an hour); without the header the queue retries with exponential backoff from 30 s.
 
 ## Identity token (required by default)
 
@@ -68,7 +72,7 @@ The SDK asks `authHandler` for the token right before each register that carries
 The SDK never opens a URL itself. When a tapped Apptor notification carries a link, the SDK records the tap (`opened`) and gives the link, whatever its scheme, to `ApptorOptions.urlHandler`. Without a handler, or when it returns false, the tap only brings the app to the foreground. To route links, provide the handler:
 
 ```swift
-ApptorOptions(baseURL: url, urlHandler: { url in
+ApptorOptions(urlHandler: { url in
     DeepLinkRouter.shared.open(url)   // the app's own routing
     return true
 })

@@ -5,6 +5,9 @@ package enum APIResult: Equatable, Sendable {
     case ok(Data)
     /// Network error, 429, 5xx or any other unexpected answer: keep and retry.
     case retry
+    /// 429 or 503 with a usable `Retry-After`: keep, and send nothing for
+    /// this many seconds (more than 0, at most `APIClient.maxRetryAfter`).
+    case retryAfter(TimeInterval)
     /// 400, 401 or 413: the request can never succeed, drop it.
     case drop
 }
@@ -20,6 +23,9 @@ package final class APIClient: RequestSender, @unchecked Sendable {
     package static let timeout: TimeInterval = 15
     package static let appKeyHeader = "X-Apptor-App-Key"
     package static let identityHeader = "X-Apptor-Identity"
+    package static let retryAfterHeader = "Retry-After"
+    /// A longer `Retry-After` (or a clock far off) never holds the queue for more than an hour.
+    package static let maxRetryAfter: TimeInterval = 3600
 
     private let baseURL: URL
     private let appKey: String
@@ -55,17 +61,41 @@ package final class APIClient: RequestSender, @unchecked Sendable {
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .retry }
-            return Self.result(status: http.statusCode, body: data)
+            return Self.result(status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: Self.retryAfterHeader))
         } catch {
             return .retry
         }
     }
 
-    package static func result(status: Int, body: Data) -> APIResult {
+    /// 429 (the gateway's per app key and IP rate limit) and 503 with a
+    /// usable `Retry-After` wait it out; without one they are a plain retry,
+    /// so the queue's own backoff applies. Neither is ever dropped.
+    package static func result(status: Int, body: Data, retryAfter header: String? = nil, now: Date = Date()) -> APIResult {
         switch status {
         case 200..<300: return .ok(body)
         case 400, 401, 413: return .drop
+        case 429, 503: return retryAfter(header, now: now).map { .retryAfter($0) } ?? .retry
         default: return .retry
         }
+    }
+
+    /// `Retry-After` in whole seconds from `now`, capped at `maxRetryAfter`:
+    /// delay-seconds or an HTTP-date. Nil when absent, unreadable, or not in
+    /// the future.
+    package static func retryAfter(_ header: String?, now: Date = Date()) -> TimeInterval? {
+        guard let value = header?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        let seconds: TimeInterval
+        if value.allSatisfy({ ("0"..."9").contains($0) }) {
+            seconds = Double(value) ?? maxRetryAfter
+        } else {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "GMT")
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            guard let date = formatter.date(from: value) else { return nil }
+            seconds = date.timeIntervalSince(now).rounded(.up) // never retry before the date
+        }
+        guard seconds > 0 else { return nil }
+        return min(seconds, maxRetryAfter)
     }
 }

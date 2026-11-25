@@ -236,7 +236,7 @@ final class NotificationService: @unchecked Sendable {
         let result = await withTimeout(env.reportTimeout) { await sender.post("events", body: body, identity: nil) }
         switch result {
         case .ok?, .drop?: session.settleReport(save: false) // drop: it can never succeed
-        case .retry?, nil: session.settleReport(save: true)
+        case .retry?, .retryAfter?, nil: session.settleReport(save: true)
         }
     }
 

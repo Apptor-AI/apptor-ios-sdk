@@ -16,9 +16,11 @@ enum ExampleSetup {
     @discardableResult
     static func initializeFromStoredValues() -> Bool {
         let defaults = UserDefaults.standard
-        guard let appKey = defaults.string(forKey: "appKey"), !appKey.isEmpty,
-              let base = defaults.string(forKey: "baseURL"), let url = URL(string: base), url.scheme != nil
-        else { return false }
+        guard let appKey = defaults.string(forKey: "appKey"), !appKey.isEmpty else { return false }
+        // Empty: the public gateway, which picks the environment from the app key.
+        let base = defaults.string(forKey: "baseURL")?.trimmingCharacters(in: .whitespaces) ?? ""
+        let url = base.isEmpty ? nil : URL(string: base)
+        if !base.isEmpty, url?.scheme == nil { return false }
         Apptor.initialize(
             appKey: appKey,
             options: ApptorOptions(

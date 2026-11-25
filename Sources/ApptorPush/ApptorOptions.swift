@@ -1,6 +1,9 @@
 import Foundation
 
-/// Which Apptor push API the SDK talks to when `ApptorOptions.baseURL` is not set.
+/// Kept for compatibility; it no longer changes anything. Every environment
+/// is served by the same public gateway, which picks the environment from the
+/// app key's prefix (`pk.<env>.…`): use the app key of the environment you
+/// want.
 public enum ApptorEnvironment: String, Sendable {
     case development, staging, production
 }
@@ -14,8 +17,11 @@ public enum ApptorLogLevel: Int, Comparable, Sendable {
 }
 
 public struct ApptorOptions: Sendable {
+    /// No effect: the app key decides the environment (see `ApptorEnvironment`).
     public var environment: ApptorEnvironment
-    /// The push API base, including its `push/v1` prefix. Overrides `environment`.
+    /// The push API base, including its `push/v1` prefix. Unset, the SDK uses
+    /// the public gateway `https://apptor-apim.azure-api.net/push/v1`; set it
+    /// only to reach another server (a local backend, a proxy).
     public var baseURL: URL?
     /// The App Group shared with the notification service extension. Also
     /// used as the keychain access group of the installation id.

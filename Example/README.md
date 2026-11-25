@@ -22,14 +22,11 @@ Call as early as possible, for example in `didFinishLaunching`:
 ```swift
 Apptor.initialize(
     appKey: "YOUR_APP_KEY",
-    options: ApptorOptions(
-        baseURL: URL(string: "https://<push api host>/push/v1")!,
-        appGroup: "group.com.apptorai.push.example"
-    )
+    options: ApptorOptions(appGroup: "group.com.apptorai.push.example")
 )
 ```
 
-Set `baseURL` explicitly for now. The per-environment URLs behind `ApptorOptions.environment` are not published yet and come later. Calls made before `initialize` are logged and ignored.
+Without `baseURL` the SDK uses the public gateway, `https://apptor-apim.azure-api.net/push/v1`, for every environment: the app key's prefix (`pk.<env>.…`) decides whether dev, staging or production answers, and `ApptorOptions.environment` changes nothing. Set `baseURL` only to reach another server (for example a backend on your machine); the example app's Base URL field is optional for the same reason. Calls made before `initialize` are logged and ignored.
 
 ## 4. Token hand-off
 
@@ -73,7 +70,6 @@ func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotif
 
 ```swift
 ApptorOptions(
-    baseURL: URL(string: "https://<push api host>/push/v1")!,
     urlHandler: { url in
         DeepLinkRouter.shared.open(url)   // the app's own routing
         return true

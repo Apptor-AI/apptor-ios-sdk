@@ -228,11 +228,7 @@ actor ApptorEngine {
             phase = .disabled
             return
         }
-        guard let baseURL = options.baseURL ?? Endpoints.url(for: options.environment) else {
-            log.error("Apptor.initialize: no push API address for the \(options.environment.rawValue) environment; set ApptorOptions.baseURL. Push is off; nothing will be sent.")
-            phase = .disabled
-            return
-        }
+        let baseURL = Endpoints.baseURL(for: options)
         let installation: InstallationProviding
         let queueURL: URL
         do {

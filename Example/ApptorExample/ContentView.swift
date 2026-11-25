@@ -15,11 +15,11 @@ struct ContentView: View {
             Form {
                 Section("Apptor") {
                     TextField("App key", text: $appKey)
-                    TextField("Base URL (including push/v1)", text: $baseURL)
+                    TextField("Base URL (optional, including push/v1)", text: $baseURL)
                         .keyboardType(.URL)
                     TextField("Customer id", text: $customerId)
                     Button("Initialise and register") { start() }
-                        .disabled(appKey.isEmpty || URL(string: baseURL) == nil)
+                        .disabled(appKey.isEmpty || (!baseURL.isEmpty && URL(string: baseURL)?.scheme == nil))
                 }
                 Section("Consent") {
                     Toggle("Marketing push", isOn: $consent)

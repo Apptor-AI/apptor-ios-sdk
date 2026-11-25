@@ -270,6 +270,62 @@ import Testing
         #expect(delays.attempts == [1, 2])
     }
 
+    @Test func aRateLimitedAnswerKeepsEverythingAndHoldsFlushesUntilRetryAfter() async throws {
+        let now = Box(Date(timeIntervalSince1970: 1_700_000_000))
+        let queue = RequestQueue(fileURL: file, now: { now.value })
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        await queue.enqueue(event(1))
+
+        let limited = FakeSender(answers: [.retryAfter(120)])
+        let first = await queue.flush(using: limited)
+        #expect(first.retryLater)
+        #expect(first.dropped == 0)
+        #expect(first.retryAfter == 120)
+        #expect(await limited.posts.count == 1)
+        #expect(await queue.pending.count == 2)
+
+        now.value = now.value.addingTimeInterval(60)
+        let early = FakeSender()
+        let second = await queue.flush(using: early)
+        #expect(second.retryLater)
+        #expect(second.retryAfter == 60)
+        #expect(await early.posts.isEmpty)
+
+        now.value = now.value.addingTimeInterval(60)
+        let later = FakeSender()
+        let third = await queue.flush(using: later)
+        #expect(!third.retryLater)
+        #expect(await later.posts.count == 2)
+        #expect(await queue.pending.isEmpty)
+    }
+
+    @Test func aClockMovedBackNeverHoldsTheQueueLongerThanTheCap() async throws {
+        let now = Box(Date(timeIntervalSince1970: 1_700_000_000))
+        let queue = RequestQueue(fileURL: file, now: { now.value })
+        await queue.enqueue(event(1))
+        _ = await queue.flush(using: FakeSender(answers: [.retryAfter(60)]))
+        now.value = now.value.addingTimeInterval(-7200)
+        let sender = FakeSender()
+        #expect(await !queue.flush(using: sender).retryLater)
+        #expect(await sender.posts.count == 1)
+    }
+
+    @Test func autoFlushWaitsOutRetryAfterEvenWhenMoreIsQueued() async throws {
+        let sender = FakeSender(answers: [.retryAfter(0.6)])
+        let queue = RequestQueue(fileURL: file, sender: sender, backoff: { _ in 0.01 })
+        await queue.enqueue(register(seq: 1, appVersion: "1"))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        await queue.enqueue(event(1)) // would flush at once without the wait
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(await sender.posts.count == 1, "the 10 ms backoff must not override Retry-After")
+        #expect(await queue.pending.count == 2)
+        for _ in 0..<300 where await !queue.pending.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await queue.pending.isEmpty)
+        #expect(await sender.posts.count == 3) // the limited register, then the register and the event
+    }
+
     @Test func defaultBackoffStartsAt30sAndIsCapped() {
         #expect(RequestQueue.defaultBackoff(1) == 30)
         #expect(RequestQueue.defaultBackoff(2) == 60)

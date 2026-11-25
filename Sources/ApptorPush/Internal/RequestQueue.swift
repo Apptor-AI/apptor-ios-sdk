@@ -45,6 +45,8 @@ struct FlushResult: Equatable, Sendable {
     var dropped = 0
     /// A request answered Retry; it and everything after it are still queued.
     var retryLater = false
+    /// Set while a `Retry-After` wait runs: seconds until the queue sends again.
+    var retryAfter: TimeInterval?
     /// The answer to the last register that went through.
     var registerResponse: RegisterResponse?
 }
@@ -63,6 +65,13 @@ struct FlushResult: Equatable, Sendable {
 ///
 /// With a sender attached, every enqueue starts a flush, and a Retry
 /// schedules another one after an exponential backoff from 30 s.
+///
+/// A RetryAfter (the gateway's 429 rate limit, or a 503) is a Retry that
+/// also holds the queue: until its wait has passed, a flush sends nothing
+/// and answers `retryLater`, and the automatic retry fires no earlier than
+/// the wait's end, whatever is enqueued or the app does meanwhile. The wait
+/// is kept in memory (a new launch starts without it) and capped at
+/// `APIClient.maxRetryAfter`, also when the clock moves back.
 actor RequestQueue {
     static let fileName = "apptor-queue.json"
     static let maxEvents = 500
@@ -92,6 +101,11 @@ actor RequestQueue {
     private let onDropped: DropHandler?
     private let willFlush: (@Sendable () async -> Void)?
     private let read: @Sendable (URL) throws -> Data?
+    private let now: @Sendable () -> Date
+    /// Nothing is sent before this (the last `Retry-After`).
+    private var notBefore: Date?
+    /// When the armed retry fires.
+    private var retryAt: Date?
     /// False while the queue file exists but cannot be read (before the first
     /// unlock after a reboot). The file is then never written and nothing is
     /// sent; what is enqueued meanwhile is kept in memory and merged into the
@@ -129,8 +143,10 @@ actor RequestQueue {
         onDropped: DropHandler? = nil,
         willFlush: (@Sendable () async -> Void)? = nil,
         read: @escaping @Sendable (URL) throws -> Data? = { try RequestQueue.readFile($0) },
-        log: @escaping @Sendable () -> ApptorLogger = { .shared }
+        log: @escaping @Sendable () -> ApptorLogger = { .shared },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.now = now
         self.fileURL = fileURL
         self.sender = sender
         self.identity = identity
@@ -213,6 +229,11 @@ actor RequestQueue {
         defer { release() }
         let identity = identity ?? self.identity
         var result = FlushResult()
+        if let left = waitLeft() {
+            result.retryLater = true
+            result.retryAfter = left
+            return result
+        }
         guard ensureLoaded() else {
             // Sending now could only be followed by older writes from the file.
             result.retryLater = true
@@ -247,7 +268,7 @@ actor RequestQueue {
             switch answer {
             case let .ok(data): await onAnswer?(entry.request, try? JSONDecoder().decode(DeviceAnswer.self, from: data))
             case .drop: await onDropped?(entry.request)
-            case .retry: break
+            case .retry, .retryAfter: break
             }
         }
 
@@ -296,19 +317,45 @@ actor RequestQueue {
         autoTask = nil
     }
 
+    /// Arms the retry after the backoff, or at the end of a running
+    /// `Retry-After` wait if that is later. An armed retry is only ever moved
+    /// later (by a new wait), never earlier.
     private func scheduleRetry() {
-        guard retryTask == nil else { return }
-        retryAttempt += 1
-        let delay = backoff(retryAttempt)
+        let current = now()
+        let wait = waitLeft().map { current.addingTimeInterval($0) }
+        if retryTask != nil {
+            guard let wait, wait > (retryAt ?? .distantPast) else { return }
+            retryTask?.cancel()
+        } else {
+            retryAttempt += 1
+        }
+        var at = current.addingTimeInterval(backoff(retryAttempt))
+        if let wait, wait > at { at = wait }
+        retryAt = at
+        let delay = at.timeIntervalSince(current)
         retryTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
             self.retryFired()
         }
     }
 
     private func retryFired() {
         retryTask = nil
+        retryAt = nil
         scheduleFlush()
+    }
+
+    /// Seconds left of the `Retry-After` wait, or nil when none runs (or it
+    /// is past the cap, after the clock moved back).
+    private func waitLeft() -> TimeInterval? {
+        guard let notBefore else { return nil }
+        let left = notBefore.timeIntervalSince(now())
+        guard left > 0, left <= APIClient.maxRetryAfter else {
+            self.notBefore = nil
+            return nil
+        }
+        return left
     }
 
     #if canImport(UIKit)
@@ -349,6 +396,12 @@ actor RequestQueue {
             log().error("push request dropped by the server (400/401/413)")
         case .retry:
             result.retryLater = true
+            return false
+        case let .retryAfter(seconds):
+            result.retryLater = true
+            result.retryAfter = seconds
+            notBefore = now().addingTimeInterval(seconds)
+            log().warning("push API rate limited; sending again in \(Int(seconds.rounded(.up))) s")
             return false
         }
         let done = Set(ids)
