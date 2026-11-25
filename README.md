@@ -1,15 +1,41 @@
 # Apptor Push for iOS
 
-Swift Package that registers an iOS app's devices with Apptor push notifications and reports receipts and taps, with a companion `ApptorPushExtension` library for the app's notification service extension; iOS 15+, Swift Package Manager only, no third-party dependencies, MIT licensed, and currently pre-release 0.1.0, so its API may still change.
+Swift Package that registers an iOS app's devices with Apptor push notifications and reports receipts and taps, with a companion `ApptorPushExtension` library for the app's notification service extension; iOS 15+, Swift Package Manager or CocoaPods, no third-party dependencies, MIT licensed, and currently pre-release 0.1.0, so its API may still change.
 
 
 ## Install
 
-Xcode: File > Add Package Dependencies, add this repository, and link `ApptorPush` to the app and `ApptorPushExtension` to the notification service extension.
+### Swift Package Manager
+
+Xcode: File > Add Package Dependencies, enter `https://github.com/Apptor-AI/apptor-ios-sdk`, and choose "Up to Next Major Version" from 0.1.0. Then link **`ApptorPush` to the app target** and **`ApptorPushExtension` to the notification service extension target** (never `ApptorPush` to the extension: it uses `UIApplication.shared`, which extensions cannot).
+
+In a `Package.swift`:
 
 ```swift
-.package(path: "../apptor-ios-sdk") // or the repository URL once published
+dependencies: [
+    .package(url: "https://github.com/Apptor-AI/apptor-ios-sdk", from: "0.1.0"),
+],
+targets: [
+    .target(name: "MyApp", dependencies: [.product(name: "ApptorPush", package: "apptor-ios-sdk")]),
+    .target(name: "MyNotificationService", dependencies: [.product(name: "ApptorPushExtension", package: "apptor-ios-sdk")]),
+]
 ```
+
+Import `ApptorPush` in the app and `ApptorPushExtension` in the extension.
+
+### CocoaPods
+
+```ruby
+target 'MyApp' do
+  pod 'ApptorPush/Core', '~> 0.1.0'
+end
+
+target 'MyNotificationService' do
+  pod 'ApptorPush/Extension', '~> 0.1.0'
+end
+```
+
+With CocoaPods both subspecs build into one module, so the extension also writes `import ApptorPush` (not `import ApptorPushExtension`).
 
 ## Quick start
 
@@ -52,3 +78,4 @@ ApptorOptions(baseURL: url, urlHandler: { url in
 
 - [Integration guide and example app](Example/README.md)
 - [Changelog](CHANGELOG.md)
+- [Releasing](RELEASING.md)

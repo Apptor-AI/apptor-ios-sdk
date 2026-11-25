@@ -1,4 +1,6 @@
-import ApptorPushCore
+#if SWIFT_PACKAGE
+import ApptorPushCore // under CocoaPods the shared files compile into this module
+#endif
 import Foundation
 
 /// What the static `Apptor` facade calls. Every call becomes a command on one
@@ -142,7 +144,7 @@ final class ApptorClient: Sendable {
 ///   current state is always registered again, changed or not: the backend
 ///   cleared the device's token on logout.
 actor ApptorEngine {
-    static let sdkVersion = "0.1.0"
+    static let sdkVersion = Apptor.sdkVersion
     static let resendInterval: TimeInterval = 24 * 60 * 60
     static let tokenType = "apns"
     /// The backend's `Number.MAX_SAFE_INTEGER` limit on `seq`.

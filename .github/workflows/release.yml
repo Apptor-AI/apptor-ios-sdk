@@ -1,0 +1,126 @@
+name: Release
+
+# Cuts a release from a `v*` tag (e.g. v0.1.0). Manual dispatch re-runs it for
+# an existing tag. Swift Package Manager consumers resolve the tag itself; this
+# workflow only checks it, publishes the GitHub Release, and (optionally)
+# pushes the podspec to CocoaPods trunk.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release, e.g. v0.1.0'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Tag matches the SDK version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/.*sdkVersion = "\([^"]*\)".*/\1/p' Sources/ApptorPush/Version.swift)
+          if [ -z "$VERSION" ]; then echo "::error::sdkVersion not found in Sources/ApptorPush/Version.swift"; exit 1; fi
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match sdkVersion $VERSION (expected v$VERSION)"; exit 1
+          fi
+          HEADING=$(awk -v v="$VERSION" '$1 == "##" && $2 == v { print; exit }' CHANGELOG.md)
+          if [ -z "$HEADING" ]; then
+            echo "::error::CHANGELOG.md has no '## $VERSION' section"; exit 1
+          fi
+          if echo "$HEADING" | grep -qi unreleased; then
+            echo "::error::CHANGELOG.md still marks $VERSION as unreleased: $HEADING"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  swift-test:
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: swift test
+        run: swift test
+
+  ios-simulator:
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      # Boot the simulator first: the timing tests fail while it is still starting.
+      - name: Boot the simulator
+        run: xcrun simctl boot "iPhone 16" && xcrun simctl bootstatus "iPhone 16"
+      - name: xcodebuild test
+        run: >
+          xcodebuild test -scheme ApptorPush-Package
+          -destination 'platform=iOS Simulator,name=iPhone 16'
+          -parallel-testing-enabled NO
+
+  github-release:
+    needs: [verify, swift-test, ios-simulator]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Extract the CHANGELOG section
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        # Everything between "## <version>" and the next "## " heading.
+        run: |
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then echo "::error::CHANGELOG section for $VERSION is empty"; exit 1; fi
+          cat release-notes.md
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          PRERELEASE=""
+          case "$VERSION" in 0.*|*-*) PRERELEASE="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md $PRERELEASE
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md $PRERELEASE
+          fi
+
+  cocoapods:
+    needs: github-release
+    runs-on: macos-15
+    env:
+      COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.COCOAPODS_TRUNK_TOKEN != ''
+        with:
+          ref: ${{ env.TAG }}
+      - name: pod trunk push
+        if: env.COCOAPODS_TRUNK_TOKEN != ''
+        run: |
+          pod --version || gem install cocoapods --no-document
+          pod trunk push ApptorPush.podspec --allow-warnings
+      - name: Skipped
+        if: env.COCOAPODS_TRUNK_TOKEN == ''
+        run: echo "COCOAPODS_TRUNK_TOKEN is not set; skipping the CocoaPods trunk push."

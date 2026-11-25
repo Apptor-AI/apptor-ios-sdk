@@ -1,4 +1,6 @@
-import ApptorPushCore
+#if SWIFT_PACKAGE
+import ApptorPushCore // under CocoaPods the shared files compile into this module
+#endif
 import Foundation
 #if canImport(UIKit)
 import UIKit

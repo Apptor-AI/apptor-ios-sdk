@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "ApptorPush",
-    // iOS 15 is the SDK's real floor. The macOS entry exists only so
-    // `swift test` can run on a Mac without an iOS simulator.
+    // iOS 15 is the SDK's real floor and its only supported platform. The macOS
+    // entry exists only so `swift test` can run on a Mac without an iOS
+    // simulator; it does not constrain iOS consumers.
     platforms: [.iOS(.v15), .macOS(.v12)],
     products: [
         .library(name: "ApptorPush", targets: ["ApptorPush"]),
