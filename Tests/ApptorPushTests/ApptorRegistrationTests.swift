@@ -1195,3 +1195,70 @@ final class Harness: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - installationId
+
+@Suite struct InstallationIdTests {
+    @Test func isNilBeforeInitializeAndCreatesNothing() async {
+        let h = Harness()
+        let client = h.client()
+        await client.idle()
+        #expect(client.installationId == nil)
+        #expect(h.secure.peek(Installation.keychainKey) == nil)
+    }
+
+    @Test func isNilAfterAFailedInitialize() async {
+        let h = Harness()
+        let client = h.client()
+        client.initialize(appKey: "  ", options: h.options())
+        await client.idle()
+        #expect(client.installationId == nil)
+        #expect(h.secure.peek(Installation.keychainKey) == nil)
+    }
+
+    @Test func isTheLowerCaseIdTheRegisterSends() async throws {
+        let h = Harness()
+        let client = await h.started()
+        let id = try #require(client.installationId)
+        #expect(id == id.lowercased())
+        #expect(UUID(uuidString: id) != nil)
+        let register = try #require(h.server.registers.first)
+        #expect(register.json["installationId"] as? String == id)
+    }
+
+    @Test func isStableAndMatchesTheRegisterMadeLater() async throws {
+        let h = Harness()
+        let client = h.client()
+        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        await client.idle()
+        let beforeToken = try #require(client.installationId)
+        client.setDeviceToken(Data([0xAB, 0x01]))
+        await client.idle()
+        #expect(client.installationId == beforeToken)
+        #expect(h.server.registers.single?.json["installationId"] as? String == beforeToken)
+    }
+
+    @Test func isNilWhileTheKeychainIsLocked() async throws {
+        let h = Harness()
+        let client = await h.started()
+        h.secure.locked = true
+        #expect(client.installationId == nil)
+        h.secure.locked = false
+        #expect(client.installationId != nil)
+    }
+
+    @Test func isSafeToReadFromManyThreads() async throws {
+        let h = Harness()
+        let client = await h.started()
+        let expected = try #require(client.installationId)
+        let ids = await withTaskGroup(of: String?.self) { group in
+            for _ in 0..<50 { group.addTask { client.installationId } }
+            return await group.reduce(into: [String?]()) { $0.append($1) }
+        }
+        #expect(ids.allSatisfy { $0 == expected })
+    }
+}
+
+private extension Array {
+    var single: Element? { count == 1 ? first : nil }
+}

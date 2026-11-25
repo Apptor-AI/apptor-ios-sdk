@@ -50,6 +50,20 @@ public enum Apptor {
         client.setDeviceToken(token)
     }
 
+    /// This install's installation id: the lower-case UUID the SDK sends as
+    /// `installationId` on every register, and the id a test push is sent to.
+    ///
+    /// Nil before `initialize` has been applied (an instant after the call,
+    /// since every call is applied in order on a background task), after an
+    /// `initialize` that failed, and while the keychain cannot be read (a
+    /// launch before the first unlock after a reboot). Before `initialize` it
+    /// touches nothing; after it, the first read may create the id the first
+    /// register would create anyway. Safe to read from any thread; it reads
+    /// the keychain on the calling thread.
+    public static var installationId: String? {
+        client.installationId
+    }
+
     /// Whether a notification was sent by Apptor.
     public static func isApptorNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
         PushPayload(userInfo: userInfo) != nil

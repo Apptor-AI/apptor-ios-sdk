@@ -9,6 +9,7 @@ struct ContentView: View {
     @AppStorage("customerId") private var customerId = ""
     @AppStorage("consent") private var consent = false
     @State private var status = "Not initialised"
+    @State private var installationId: String?
 
     var body: some View {
         NavigationView {
@@ -32,13 +33,35 @@ struct ContentView: View {
                         status = "Logged out"
                     }
                 }
+                Section("Installation id (for test pushes)") {
+                    Text(installationId ?? "Not initialised")
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button("Copy installation id") {
+                        UIPasteboard.general.string = installationId
+                        status = "Installation id copied"
+                    }
+                    .disabled(installationId == nil)
+                }
                 Section("Status") { Text(status) }
             }
             .navigationTitle("Apptor Push")
+            // Initialize is applied on a background task, so read the id once it has run.
+            .task(id: status) { await refreshInstallationId() }
         }
         .navigationViewStyle(.stack)
         .disableAutocorrection(true)
         .textInputAutocapitalization(.never)
+    }
+
+    private func refreshInstallationId() async {
+        for _ in 0..<20 {
+            if let id = Apptor.installationId {
+                installationId = id
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 
     private func start() {

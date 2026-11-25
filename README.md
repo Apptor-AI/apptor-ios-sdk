@@ -78,6 +78,14 @@ ApptorOptions(urlHandler: { url in
 })
 ```
 
+## Find this install's id (for test pushes)
+
+A test push is sent to one installation id. Read it after `Apptor.initialize` with `Apptor.installationId`: the lower-case UUID the SDK registers the device with (`installationId` on every register). It stays the same until the app is deleted (a reinstall gets a new one). It is `nil` before `initialize` has been applied (calls are applied in order on a background task, so read it a moment after), and while the keychain cannot be read, before the first unlock after a reboot. It is safe to read from any thread. The Example app shows it with a copy button.
+
+```swift
+print("Apptor installation id:", Apptor.installationId ?? "not yet")
+```
+
 ## Links
 
 - [Integration guide and example app](Example/README.md)

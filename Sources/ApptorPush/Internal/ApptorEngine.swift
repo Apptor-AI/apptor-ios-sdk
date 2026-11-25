@@ -64,6 +64,15 @@ final class ApptorClient: Sendable {
     func setDeviceToken(_ token: Data) { post(.setDeviceToken(token)) }
     func refreshPermission() { post(.permissionMaybeChanged) }
 
+    /// This install's id, lower-case, as every register sends it. Nil until
+    /// `initialize` has been applied (and after one that failed), or while
+    /// the keychain cannot be read. Never awaits the engine: it reads the
+    /// installation the engine published, under that installation's lock.
+    var installationId: String? {
+        guard let installation = engine.startedInstallation.value else { return nil }
+        return (try? installation.id())?.uuidString.lowercased()
+    }
+
     /// A notification tap. False when the notification is not Apptor's.
     /// Otherwise queues `opened`, then gives the link, whatever its scheme,
     /// to the app's `urlHandler`. The SDK never opens a link itself: with no
@@ -166,6 +175,11 @@ actor ApptorEngine {
         case running(Running)
     }
 
+    /// Set once, when `initialize` starts the SDK, so `ApptorClient.installationId`
+    /// can read the id synchronously from any thread. `Installation` is itself
+    /// serialised by one process-wide lock.
+    nonisolated let startedInstallation = ApptorClient.Locked<InstallationProviding?>(nil)
+
     private let deps: ApptorDependencies
     private let post: @Sendable (ApptorClient.Command) -> Void
     private var log: ApptorLogger
@@ -265,6 +279,7 @@ actor ApptorEngine {
             queue: queue, apnsEnvironment: deps.apnsEnvironment()
         )
         phase = .running(running)
+        startedInstallation.set(installation, ifUnset: true)
         _ = loadInputs()
         await recoverLostLogoutAnswer(queue)
         writeSharedConfig(running)
