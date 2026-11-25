@@ -30,7 +30,6 @@ final class ApptorClient: Sendable {
     private let post: @Sendable (Command) -> Void
     private let engine: ApptorEngine
     private let counter = Counter()
-    private let urlOpener: URLOpener
     /// Set synchronously by `initialize`, so a tap handled right after it
     /// already asks the app's handler.
     private let urlHandler = Locked<(@Sendable (URL) -> Bool)?>(nil)
@@ -45,7 +44,6 @@ final class ApptorClient: Sendable {
         let engine = ApptorEngine(dependencies: dependencies, post: post)
         self.post = post
         self.engine = engine
-        self.urlOpener = dependencies.urlOpener
         Task {
             for await command in stream {
                 await engine.run(command)
@@ -65,19 +63,17 @@ final class ApptorClient: Sendable {
     func refreshPermission() { post(.permissionMaybeChanged) }
 
     /// A notification tap. False when the notification is not Apptor's.
-    /// Otherwise queues `opened`, then gives the link to the app's
-    /// `urlHandler`; only when there is none, or it returns false, the SDK
-    /// opens the link itself, and only an `http` or `https` one.
+    /// Otherwise queues `opened`, then gives the link, whatever its scheme,
+    /// to the app's `urlHandler`. The SDK never opens a link itself: with no
+    /// handler, or one that returns false, nothing more happens (the tap has
+    /// already brought the app to the foreground).
     func handleNotificationResponse(userInfo: [AnyHashable: Any]) -> Bool {
         guard let payload = PushPayload(userInfo: userInfo) else { return false }
         if let deliveryId = payload.deliveryUUID {
             post(.opened(deliveryId: deliveryId))
         }
         if let link = payload.link {
-            let handled = urlHandler.value?(link) ?? false
-            if !handled, let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                urlOpener.open(link)
-            }
+            _ = urlHandler.value?(link)
         }
         return true
     }

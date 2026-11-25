@@ -37,6 +37,17 @@ The identity token is a JWT minted by **your own backend** (never by the app):
 
 The SDK asks `authHandler` for the token right before each register that carries a customer, and waits at most 10 s.
 
+## Notification links
+
+The SDK never opens a URL itself. When a tapped Apptor notification carries a link, the SDK records the tap (`opened`) and gives the link, whatever its scheme, to `ApptorOptions.urlHandler`. Without a handler, or when it returns false, the tap only brings the app to the foreground. To route links, provide the handler:
+
+```swift
+ApptorOptions(baseURL: url, urlHandler: { url in
+    DeepLinkRouter.shared.open(url)   // the app's own routing
+    return true
+})
+```
+
 ## Links
 
 - [Integration guide and example app](Example/README.md)

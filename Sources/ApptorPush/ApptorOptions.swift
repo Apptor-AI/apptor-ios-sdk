@@ -32,8 +32,11 @@ public struct ApptorOptions: Sendable {
     /// `pk.<env>.<tenant>.<random>`), `exp - iat` at most 3600 s, and no
     /// `tenant` claim. See the README.
     public var authHandler: (@Sendable (String) async -> String?)?
-    /// Asked first whenever a notification tap carries a link; return true
-    /// when the app opened it itself.
+    /// Gets the link of every tapped Apptor notification that carries one,
+    /// whatever its scheme. The SDK never opens links itself, so this is the
+    /// only way a link is routed: without it a tap just brings the app to
+    /// the foreground. Return true when the app handled the link; false is
+    /// accepted and changes nothing.
     public var urlHandler: (@Sendable (URL) -> Bool)?
     public var logLevel: ApptorLogLevel
 

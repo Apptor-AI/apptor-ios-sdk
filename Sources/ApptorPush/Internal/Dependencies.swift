@@ -28,8 +28,6 @@ struct ApptorDependencies: Sendable {
     var sharedStore: @Sendable (String?) -> SharedStore?
     /// The App Group file of events the extension could not send.
     var pendingEvents: @Sendable (String?) -> PendingEventsStore? = { _ in nil }
-    /// Opens a tapped notification's link when the app does not.
-    var urlOpener: URLOpener = SystemURLOpener()
 
     static func live() -> ApptorDependencies {
         ApptorDependencies(
@@ -52,8 +50,7 @@ struct ApptorDependencies: Sendable {
             backoff: { RequestQueue.defaultBackoff($0) },
             authTimeout: 10,
             sharedStore: { SharedStore(appGroup: $0) },
-            pendingEvents: { PendingEventsStore(appGroup: $0) },
-            urlOpener: SystemURLOpener()
+            pendingEvents: { PendingEventsStore(appGroup: $0) }
         )
     }
 }
@@ -350,24 +347,5 @@ final class FilePendingLogoutStore: PendingLogoutStore, @unchecked Sendable {
     func clear() {
         guard let url = try? url() else { return }
         try? FileManager.default.removeItem(at: url)
-    }
-}
-
-/// Opens a link outside the app.
-protocol URLOpener: Sendable {
-    func open(_ url: URL)
-}
-
-/// `UIApplication.shared.open` on the main thread. Not available in an app
-/// extension, which is why the extension links only ApptorPushCore.
-struct SystemURLOpener: URLOpener {
-    func open(_ url: URL) {
-        #if canImport(UIKit)
-        // The sync form: the plain `open(url)` call resolves to the async
-        // overload inside a Task, which would need an `await`.
-        DispatchQueue.main.async {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-        }
-        #endif
     }
 }

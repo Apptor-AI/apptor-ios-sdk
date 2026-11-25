@@ -4,6 +4,6 @@
 
 - First release: device registration, customer link, consent, logout.
 - `ApptorPush` for the app; `ApptorPushExtension` for the notification service extension (image attachment, `received` receipt).
-- Tap handling with link opening and `urlHandler`.
+- Tap handling: records `opened` and gives the link to `ApptorOptions.urlHandler`. The SDK never opens a URL itself (no `UIApplication.shared.open`); with no handler, or one returning false, a tap only brings the app to the foreground. Provide `urlHandler` to route links.
 - Example app sources and integration guide in `Example/`.
 - `Apptor.refreshPermission()`, and a permission re-check whenever the app becomes active.

@@ -69,7 +69,17 @@ func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotif
 }
 ```
 
-`handleNotificationResponse` returns false for a notification that is not Apptor's, so the next provider handles it. For an Apptor notification with a link it calls `ApptorOptions.urlHandler` first, else opens an `http`/`https` link itself.
+`handleNotificationResponse` returns false for a notification that is not Apptor's, so the next provider handles it. For an Apptor notification it records the tap (`opened`) and, when the notification carries a link, gives it to `ApptorOptions.urlHandler`. The SDK never opens a link itself: without a handler, or when it returns false, the tap only brings the app to the foreground. To route links, pass a handler to `initialize`:
+
+```swift
+ApptorOptions(
+    baseURL: URL(string: "https://<push api host>/push/v1")!,
+    urlHandler: { url in
+        DeepLinkRouter.shared.open(url)   // the app's own routing
+        return true
+    }
+)
+```
 
 ### Add your second provider
 

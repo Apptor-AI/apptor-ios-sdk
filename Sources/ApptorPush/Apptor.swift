@@ -55,10 +55,10 @@ public enum Apptor {
 
     /// Call from `userNotificationCenter(_:didReceive:withCompletionHandler:)`.
     /// False when the notification is not Apptor's: pass it on to the next
-    /// handler. Otherwise records the tap and, when the notification carries
-    /// a link, gives it to `ApptorOptions.urlHandler` first; when there is no
-    /// handler or it returns false, an `http`/`https` link is opened with
-    /// `UIApplication.shared.open`. Returns true.
+    /// handler. Otherwise records the tap (`opened`) and, when the notification
+    /// carries a link, gives it to `ApptorOptions.urlHandler`. The SDK never
+    /// opens a link itself: without a handler, or when it returns false,
+    /// nothing more happens. Returns true.
     public static func handleNotificationResponse(_ response: UNNotificationResponse) -> Bool {
         client.handleNotificationResponse(userInfo: response.notification.request.content.userInfo)
     }

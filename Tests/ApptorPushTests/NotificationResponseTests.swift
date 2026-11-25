@@ -3,20 +3,14 @@ import Testing
 @testable import ApptorPush
 @testable import ApptorPushCore
 
-final class RecordingOpener: URLOpener, @unchecked Sendable {
-    let opened = Box<[URL]>([])
-    func open(_ url: URL) { opened.mutate { $0.append(url) } }
-}
-
 /// Taps (`handleNotificationResponse`) and the App Group events the
 /// extension could not send.
 @Suite struct NotificationResponseTests {
     func client(
-        _ h: Harness, opener: RecordingOpener, pending: PendingEventsStore? = nil,
+        _ h: Harness, pending: PendingEventsStore? = nil,
         urlHandler: (@Sendable (URL) -> Bool)? = nil
     ) async -> ApptorClient {
         var deps = h.dependencies()
-        deps.urlOpener = opener
         deps.pendingEvents = { _ in pending }
         let client = ApptorClient(dependencies: deps)
         var options = h.options()
@@ -37,8 +31,7 @@ final class RecordingOpener: URLOpener, @unchecked Sendable {
 
     @Test func aTapQueuesOpened() async throws {
         let h = Harness()
-        let opener = RecordingOpener()
-        let client = await client(h, opener: opener)
+        let client = await client(h)
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor()))
         await client.idle()
         let events = events(h)
@@ -48,81 +41,88 @@ final class RecordingOpener: URLOpener, @unchecked Sendable {
         #expect(event["deliveryId"] as? String == PushPayloadTests.did)
         #expect(event["installationId"] as? String == (try installationId(h)))
         #expect(event["at"] as? String == "2027-01-15T08:00:00.000Z")
-        #expect(opener.opened.value.isEmpty) // no link
     }
 
     @Test func notOursReturnsFalseAndDoesNothing() async {
         let h = Harness()
-        let opener = RecordingOpener()
         let asked = Box<[URL]>([])
-        let client = await client(h, opener: opener, urlHandler: { url in asked.mutate { $0.append(url) }; return false })
+        let client = await client(h, urlHandler: { url in asked.mutate { $0.append(url) }; return false })
         #expect(!client.handleNotificationResponse(userInfo: PushPayloadTests.sfmc))
         #expect(!client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(v: 2, link: "https://x.example.com")))
         await client.idle()
         #expect(events(h).isEmpty)
         #expect(asked.value.isEmpty)
-        #expect(opener.opened.value.isEmpty)
     }
 
     @Test func theURLHandlerIsAskedFirst() async {
         let h = Harness()
-        let opener = RecordingOpener()
         let asked = Box<[URL]>([])
-        let client = await client(h, opener: opener, urlHandler: { url in asked.mutate { $0.append(url) }; return true })
+        let client = await client(h, urlHandler: { url in asked.mutate { $0.append(url) }; return true })
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: "https://shop.example.com/p/1")))
         #expect(asked.value == [URL(string: "https://shop.example.com/p/1")!])
-        #expect(opener.opened.value.isEmpty)
     }
 
-    @Test func aHandlerReturningFalseLetsTheSDKOpenTheLink() async {
+    @Test func aHandlerReturningFalseOpensNothing() async {
         let h = Harness()
-        let opener = RecordingOpener()
-        let client = await client(h, opener: opener, urlHandler: { _ in false })
+        let client = await client(h, urlHandler: { _ in false })
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: "https://shop.example.com/p/1")))
-        #expect(opener.opened.value == [URL(string: "https://shop.example.com/p/1")!])
+        await client.idle()
+        #expect(events(h).map { $0["type"] as? String } == ["opened"])
     }
 
-    @Test func withoutAHandlerHTTPLinksAreOpened() async {
+    @Test func withoutAHandlerNothingIsOpenedAndTheTapIsStillRecorded() async {
         let h = Harness()
-        let opener = RecordingOpener()
-        let client = await client(h, opener: opener)
+        let client = await client(h)
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: "http://shop.example.com/p/1")))
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: "HTTPS://shop.example.com/p/2")))
-        #expect(opener.opened.value.map(\.absoluteString) == ["http://shop.example.com/p/1", "HTTPS://shop.example.com/p/2"])
+        await client.idle()
+        #expect(events(h).map { $0["type"] as? String } == ["opened", "opened"])
     }
 
     @Test(arguments: ["myapp://product/1", "javascript:alert(1)", "tel:+15551234567", "file:///etc/passwd"])
-    func otherSchemesAreOnlyGivenToTheHandler(link: String) async {
+    func everySchemeIsGivenToTheHandlerAsIs(link: String) async {
         let h = Harness()
-        let opener = RecordingOpener()
         let asked = Box<[URL]>([])
-        let client = await client(h, opener: opener, urlHandler: { url in asked.mutate { $0.append(url) }; return false })
+        let client = await client(h, urlHandler: { url in asked.mutate { $0.append(url) }; return false })
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: link)))
-        #expect(asked.value.count == 1)
-        #expect(opener.opened.value.isEmpty)
+        #expect(asked.value.map(\.absoluteString) == [link])
     }
 
     @Test func aTapBeforeInitializeIsStillHandled() async {
         let h = Harness()
-        let opener = RecordingOpener()
         var deps = h.dependencies()
-        deps.urlOpener = opener
         let client = ApptorClient(dependencies: deps)
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(link: "https://shop.example.com/p/1")))
         await client.idle()
-        #expect(opener.opened.value.count == 1)
         #expect(h.server.requests.isEmpty)
         #expect(h.logs.messages(.warning).count == 1)
     }
 
-    @Test func aDeliveryIdThatIsNotAUUIDOpensButIsNotReported() async {
+    @Test func aDeliveryIdThatIsNotAUUIDIsNotReportedButTheLinkStillGoesToTheHandler() async {
         let h = Harness()
-        let opener = RecordingOpener()
-        let client = await client(h, opener: opener)
+        let asked = Box<[URL]>([])
+        let client = await client(h, urlHandler: { url in asked.mutate { $0.append(url) }; return true })
         #expect(client.handleNotificationResponse(userInfo: PushPayloadTests.apptor(did: "d", link: "https://shop.example.com")))
         await client.idle()
         #expect(events(h).isEmpty)
-        #expect(opener.opened.value.count == 1)
+        #expect(asked.value.count == 1)
+    }
+
+    /// The SDK has no way to open a link: no app source calls an open API,
+    /// so a tap with no handler (or one returning false) opens nothing.
+    @Test func theSDKSourcesNeverOpenAURL() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        #expect(files.count > 5)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for banned in [".open(", "openURL", "canOpenURL", "SFSafariViewController"] {
+                #expect(!text.contains(banned), "\(file.lastPathComponent) contains \(banned)")
+            }
+        }
     }
 
     // MARK: Events the extension left in the App Group
@@ -135,7 +135,7 @@ final class RecordingOpener: URLOpener, @unchecked Sendable {
             deliveryId: UUID(uuidString: PushPayloadTests.did)!, at: Date(timeIntervalSince1970: 1_799_999_000)
         )
         store.add(saved)
-        let client = await client(h, opener: RecordingOpener(), pending: store)
+        let client = await client(h, pending: store)
         await client.idle()
         let events = events(h)
         #expect(events.count == 1)
@@ -147,7 +147,7 @@ final class RecordingOpener: URLOpener, @unchecked Sendable {
     @Test func aForegroundSendsWhatTheExtensionSavedSince() async throws {
         let h = Harness()
         let store = PendingEventsStore(fileURL: h.dir.appendingPathComponent("pending-events.json"))
-        let client = await client(h, opener: RecordingOpener(), pending: store)
+        let client = await client(h, pending: store)
         #expect(events(h).isEmpty)
         store.add(PushEvent(installationId: UUID(), type: .received, deliveryId: UUID(), at: Date(timeIntervalSince1970: 1)))
         h.foreground.fire()
