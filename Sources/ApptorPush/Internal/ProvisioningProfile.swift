@@ -7,12 +7,17 @@ enum ProvisioningProfile {
     /// `development` -> `sandbox`, `production` -> `production`. No profile is
     /// an App Store (or TestFlight) build, which is production; so is a
     /// profile that cannot be read. Simulator tokens are always sandbox.
-    static func apnsEnvironment(profile: Data?) -> String {
-        #if targetEnvironment(simulator)
-        return "sandbox"
-        #else
+    static func apnsEnvironment(profile: Data?, simulator: Bool = isSimulator) -> String {
+        if simulator { return "sandbox" }
         guard let profile, let value = apsEnvironment(in: profile) else { return "production" }
         return value == "development" ? "sandbox" : "production"
+    }
+
+    static var isSimulator: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
         #endif
     }
 

@@ -1125,21 +1125,26 @@ final class Harness: @unchecked Sendable {
 
     @Test func developmentIsSandbox() {
         #expect(ProvisioningProfile.apsEnvironment(in: profile("development")) == "development")
-        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("development")) == "sandbox")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("development"), simulator: false) == "sandbox")
     }
 
     @Test func productionIsProduction() {
-        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("production")) == "production")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("production"), simulator: false) == "production")
     }
 
     @Test func noProfileIsAnAppStoreBuildAndProduction() {
-        #expect(ProvisioningProfile.apnsEnvironment(profile: nil) == "production")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: nil, simulator: false) == "production")
+    }
+
+    @Test func aSimulatorIsAlwaysSandbox() {
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile("production"), simulator: true) == "sandbox")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: nil, simulator: true) == "sandbox")
     }
 
     @Test func aProfileWithoutTheEntitlementOrUnreadableIsProduction() {
         #expect(ProvisioningProfile.apsEnvironment(in: profile(nil)) == nil)
-        #expect(ProvisioningProfile.apnsEnvironment(profile: profile(nil)) == "production")
-        #expect(ProvisioningProfile.apnsEnvironment(profile: Data([0x30, 0x82, 0x00])) == "production")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: profile(nil), simulator: false) == "production")
+        #expect(ProvisioningProfile.apnsEnvironment(profile: Data([0x30, 0x82, 0x00]), simulator: false) == "production")
     }
 }
 

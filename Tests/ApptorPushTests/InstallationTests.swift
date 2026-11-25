@@ -189,7 +189,8 @@ import Testing
         #expect(FileMarkerStore(url: url).exists())
         let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(values.isExcludedFromBackup == true)
-        #if os(iOS)
+        // The simulator does not implement data protection, so only a device can check it.
+        #if os(iOS) && !targetEnvironment(simulator)
         let protection = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
         #expect(protection == FileProtectionType.none)
         #endif
