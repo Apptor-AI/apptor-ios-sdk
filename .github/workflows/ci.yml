@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: xcodebuild test
         run: >
-          xcodebuild test -scheme ApptorPush
+          xcodebuild test -scheme ApptorPush-Package
           -destination 'platform=iOS Simulator,name=iPhone 16'
       - name: Build the example app
         run: |
