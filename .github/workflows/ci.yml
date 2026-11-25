@@ -20,10 +20,14 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      # Boot the simulator first: the timing tests fail while it is still starting.
+      - name: Boot the simulator
+        run: xcrun simctl boot "iPhone 16" && xcrun simctl bootstatus "iPhone 16"
       - name: xcodebuild test
         run: >
           xcodebuild test -scheme ApptorPush-Package
           -destination 'platform=iOS Simulator,name=iPhone 16'
+          -parallel-testing-enabled NO
       - name: Build the example app
         run: |
           if [ -d Example/ApptorExample.xcodeproj ]; then
