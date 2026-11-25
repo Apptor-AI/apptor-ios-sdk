@@ -1,0 +1,69 @@
+# Generates ApptorExample.xcodeproj: `cd Example && xcodegen`.
+# Edit this file, not the project; the project is regenerated from it.
+name: ApptorExample
+options:
+  deploymentTarget:
+    iOS: "15.0"
+  bundleIdPrefix: com.apptorai.push
+packages:
+  ApptorPush:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    # Set your Apple team here (or in Xcode) to run on a real iPhone.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  ApptorExample:
+    type: application
+    platform: iOS
+    sources: [ApptorExample]
+    dependencies:
+      - package: ApptorPush
+        product: ApptorPush
+      - target: ApptorExampleNotificationService
+    info:
+      path: ApptorExample/Info.plist
+      properties:
+        CFBundleDisplayName: Apptor Example
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    entitlements:
+      path: ApptorExample/ApptorExample.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups: [group.com.apptorai.push.example]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.apptorai.push.example
+  ApptorExampleNotificationService:
+    type: app-extension
+    platform: iOS
+    sources: [ApptorExampleNotificationService]
+    dependencies:
+      - package: ApptorPush
+        product: ApptorPushExtension
+    info:
+      path: ApptorExampleNotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: ApptorExampleNotificationService
+        ApptorAppGroup: group.com.apptorai.push.example
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: ApptorExampleNotificationService/ApptorExampleNotificationService.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.apptorai.push.example]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.apptorai.push.example.notificationservice
+schemes:
+  ApptorExample:
+    build:
+      targets:
+        ApptorExample: all
+    run:
+      config: Debug

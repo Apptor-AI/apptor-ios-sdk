@@ -1,0 +1,485 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04BFBAEAC8BFC3D8D20C7C60 /* ApptorPushExtension in Frameworks */ = {isa = PBXBuildFile; productRef = BD09AF15253E5AB6CAAE4368 /* ApptorPushExtension */; };
+		05B83482B3114B03D071693A /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1161B2ACF18B52ED5FE2A812 /* ContentView.swift */; };
+		658E54D8FDD1B766A1B3EF13 /* SecondProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D89C93EA3D4153BB764F5 /* SecondProvider.swift */; };
+		A0F9DA1E81C6D80DA563D57A /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3870330C6710EA603306079 /* App.swift */; };
+		A342B12C9857E0674D229BAB /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA9B05C5FDF313C3B91D4BF /* AppDelegate.swift */; };
+		AE956B2A4F969DF16B9D621E /* ApptorExampleNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1B42A53AFF1D95E396F43ABE /* ApptorExampleNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B1127DF979679E1BE4233B16 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAB1FB686939812275F6CBD0 /* NotificationService.swift */; };
+		F27F042E11C413C24389846E /* ApptorPush in Frameworks */ = {isa = PBXBuildFile; productRef = 9553C97C6A06DF623E45CED0 /* ApptorPush */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		46FC0BA10FBF0E753EFE3F7A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C500946AEFF4BE3DA2C5DB98 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E8EB570829F8EC445B2229CA;
+			remoteInfo = ApptorExampleNotificationService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		46F6C041F0AC244B90B121F8 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AE956B2A4F969DF16B9D621E /* ApptorExampleNotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		1161B2ACF18B52ED5FE2A812 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		1B42A53AFF1D95E396F43ABE /* ApptorExampleNotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ApptorExampleNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		2DA9B05C5FDF313C3B91D4BF /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		7D60624420AE4FB4A3A1B1DC /* ApptorExample.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ApptorExample.entitlements; sourceTree = "<group>"; };
+		90BF84462079E0446DB4C6CA /* ApptorExampleNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ApptorExampleNotificationService.entitlements; sourceTree = "<group>"; };
+		AB324668B4D85CFD669A1B4B /* apptor-ios-sdk */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "apptor-ios-sdk"; path = ..; sourceTree = SOURCE_ROOT; };
+		C125162224710A7077096374 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		C86091F1175EB24D47E63827 /* ApptorExample.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ApptorExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D67D89C93EA3D4153BB764F5 /* SecondProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecondProvider.swift; sourceTree = "<group>"; };
+		F3870330C6710EA603306079 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		F7D51CBE1758E56F561FEACF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		FAB1FB686939812275F6CBD0 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0EFF1D2197A93C6E64ED2C6C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F27F042E11C413C24389846E /* ApptorPush in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F2588CD7B1B1385DBDB52460 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04BFBAEAC8BFC3D8D20C7C60 /* ApptorPushExtension in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1FC067C1927D74918CF18A2A = {
+			isa = PBXGroup;
+			children = (
+				644EB7CACCD5671B197A6179 /* ApptorExample */,
+				EB30A65655C035966ED1EF5D /* ApptorExampleNotificationService */,
+				533F279F94F09BDDC1D56116 /* Packages */,
+				B1C1AC6C0DEAA4DB7F58552B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		533F279F94F09BDDC1D56116 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				AB324668B4D85CFD669A1B4B /* apptor-ios-sdk */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		644EB7CACCD5671B197A6179 /* ApptorExample */ = {
+			isa = PBXGroup;
+			children = (
+				F3870330C6710EA603306079 /* App.swift */,
+				2DA9B05C5FDF313C3B91D4BF /* AppDelegate.swift */,
+				7D60624420AE4FB4A3A1B1DC /* ApptorExample.entitlements */,
+				1161B2ACF18B52ED5FE2A812 /* ContentView.swift */,
+				F7D51CBE1758E56F561FEACF /* Info.plist */,
+				D67D89C93EA3D4153BB764F5 /* SecondProvider.swift */,
+			);
+			path = ApptorExample;
+			sourceTree = "<group>";
+		};
+		B1C1AC6C0DEAA4DB7F58552B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C86091F1175EB24D47E63827 /* ApptorExample.app */,
+				1B42A53AFF1D95E396F43ABE /* ApptorExampleNotificationService.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EB30A65655C035966ED1EF5D /* ApptorExampleNotificationService */ = {
+			isa = PBXGroup;
+			children = (
+				90BF84462079E0446DB4C6CA /* ApptorExampleNotificationService.entitlements */,
+				C125162224710A7077096374 /* Info.plist */,
+				FAB1FB686939812275F6CBD0 /* NotificationService.swift */,
+			);
+			path = ApptorExampleNotificationService;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B19D4AE4EF9A118F52E37D5A /* ApptorExample */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 93A0BB83EE80D1082827A509 /* Build configuration list for PBXNativeTarget "ApptorExample" */;
+			buildPhases = (
+				7A073061970F11336463924B /* Sources */,
+				0EFF1D2197A93C6E64ED2C6C /* Frameworks */,
+				46F6C041F0AC244B90B121F8 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4895FF03478A348564D95AF6 /* PBXTargetDependency */,
+			);
+			name = ApptorExample;
+			packageProductDependencies = (
+				9553C97C6A06DF623E45CED0 /* ApptorPush */,
+			);
+			productName = ApptorExample;
+			productReference = C86091F1175EB24D47E63827 /* ApptorExample.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E8EB570829F8EC445B2229CA /* ApptorExampleNotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 54274D70142950D97C9248B2 /* Build configuration list for PBXNativeTarget "ApptorExampleNotificationService" */;
+			buildPhases = (
+				117CC680EA720A8B781DEDA2 /* Sources */,
+				F2588CD7B1B1385DBDB52460 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ApptorExampleNotificationService;
+			packageProductDependencies = (
+				BD09AF15253E5AB6CAAE4368 /* ApptorPushExtension */,
+			);
+			productName = ApptorExampleNotificationService;
+			productReference = 1B42A53AFF1D95E396F43ABE /* ApptorExampleNotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		C500946AEFF4BE3DA2C5DB98 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					B19D4AE4EF9A118F52E37D5A = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					E8EB570829F8EC445B2229CA = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 545F2306AE9B1743238D42E5 /* Build configuration list for PBXProject "ApptorExample" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1FC067C1927D74918CF18A2A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				65C7B5DB450B92586A58F48D /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = B1C1AC6C0DEAA4DB7F58552B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B19D4AE4EF9A118F52E37D5A /* ApptorExample */,
+				E8EB570829F8EC445B2229CA /* ApptorExampleNotificationService */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		117CC680EA720A8B781DEDA2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1127DF979679E1BE4233B16 /* NotificationService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7A073061970F11336463924B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0F9DA1E81C6D80DA563D57A /* App.swift in Sources */,
+				A342B12C9857E0674D229BAB /* AppDelegate.swift in Sources */,
+				05B83482B3114B03D071693A /* ContentView.swift in Sources */,
+				658E54D8FDD1B766A1B3EF13 /* SecondProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4895FF03478A348564D95AF6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E8EB570829F8EC445B2229CA /* ApptorExampleNotificationService */;
+			targetProxy = 46FC0BA10FBF0E753EFE3F7A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		741F645E7D857C9A489C1236 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ApptorExampleNotificationService/ApptorExampleNotificationService.entitlements;
+				INFOPLIST_FILE = ApptorExampleNotificationService/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.apptorai.push.example.notificationservice;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C718607A26E6EED79E6F0034 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		DB82C7EAD60E890F944B826F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ApptorExample/ApptorExample.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = ApptorExample/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.apptorai.push.example;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DFA4E1448108A5F553034607 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		FC9AB4A40BFF0384A3AD8E9E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ApptorExample/ApptorExample.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = ApptorExample/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.apptorai.push.example;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FEBA9BA5B93C7CB292566DD0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ApptorExampleNotificationService/ApptorExampleNotificationService.entitlements;
+				INFOPLIST_FILE = ApptorExampleNotificationService/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.apptorai.push.example.notificationservice;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		54274D70142950D97C9248B2 /* Build configuration list for PBXNativeTarget "ApptorExampleNotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				741F645E7D857C9A489C1236 /* Debug */,
+				FEBA9BA5B93C7CB292566DD0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		545F2306AE9B1743238D42E5 /* Build configuration list for PBXProject "ApptorExample" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DFA4E1448108A5F553034607 /* Debug */,
+				C718607A26E6EED79E6F0034 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		93A0BB83EE80D1082827A509 /* Build configuration list for PBXNativeTarget "ApptorExample" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FC9AB4A40BFF0384A3AD8E9E /* Debug */,
+				DB82C7EAD60E890F944B826F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		65C7B5DB450B92586A58F48D /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		9553C97C6A06DF623E45CED0 /* ApptorPush */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ApptorPush;
+		};
+		BD09AF15253E5AB6CAAE4368 /* ApptorPushExtension */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ApptorPushExtension;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = C500946AEFF4BE3DA2C5DB98 /* Project object */;
+}
