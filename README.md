@@ -25,15 +25,19 @@ Import `ApptorPush` in the app and `ApptorPushExtension` in the extension.
 
 ### CocoaPods
 
+The pod is not on CocoaPods trunk (trunk is read-only from 2 December 2026); install it from the git tag:
+
 ```ruby
 target 'MyApp' do
-  pod 'ApptorPush/Core', '~> 0.1.0'
+  pod 'ApptorPush/Core', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.0'
 end
 
 target 'MyNotificationService' do
-  pod 'ApptorPush/Extension', '~> 0.1.0'
+  pod 'ApptorPush/Extension', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.0'
 end
 ```
+
+To upgrade, change the tag.
 
 With CocoaPods both subspecs build into one module, so the extension also writes `import ApptorPush` (not `import ApptorPushExtension`).
 

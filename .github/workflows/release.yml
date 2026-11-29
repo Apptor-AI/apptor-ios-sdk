@@ -2,8 +2,9 @@ name: Release
 
 # Cuts a release from a `v*` tag (e.g. v0.1.0). Manual dispatch re-runs it for
 # an existing tag. Swift Package Manager consumers resolve the tag itself; this
-# workflow only checks it, publishes the GitHub Release, and (optionally)
-# pushes the podspec to CocoaPods trunk.
+# workflow only checks it and publishes the GitHub Release. CocoaPods users
+# install from the same git tag (CocoaPods trunk is read-only from
+# 2 December 2026, so nothing is pushed there).
 on:
   push:
     tags: ['v*']
@@ -105,22 +106,3 @@ jobs:
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md $PRERELEASE
           fi
-
-  cocoapods:
-    needs: github-release
-    runs-on: macos-15
-    env:
-      COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-        if: env.COCOAPODS_TRUNK_TOKEN != ''
-        with:
-          ref: ${{ env.TAG }}
-      - name: pod trunk push
-        if: env.COCOAPODS_TRUNK_TOKEN != ''
-        run: |
-          pod --version || gem install cocoapods --no-document
-          pod trunk push ApptorPush.podspec --allow-warnings
-      - name: Skipped
-        if: env.COCOAPODS_TRUNK_TOKEN == ''
-        run: echo "COCOAPODS_TRUNK_TOKEN is not set; skipping the CocoaPods trunk push."

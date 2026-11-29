@@ -121,7 +121,7 @@ let onePixelPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 @Suite struct NotificationServiceTests {
     static let installationId = UUID(uuidString: "0d9b6f2e-1111-4222-8333-444455556666")!
     static let config = SharedConfig(
-        appKey: "pk.dev.cerule.abc",
+        appKey: "pk.dev.demo.abc",
         baseURL: URL(string: "https://push.example.invalid/push/v1")!,
         installationId: installationId
     )

@@ -10,8 +10,8 @@ import Testing
         #expect(store.read() == nil)
         let id = UUID()
         let base = URL(string: "https://push.example.invalid/push/v1")!
-        store.write(appKey: "pk.dev.cerule.abc", baseURL: base, installationId: id)
-        #expect(SharedStore(defaults: suite.defaults).read() == SharedConfig(appKey: "pk.dev.cerule.abc", baseURL: base, installationId: id))
+        store.write(appKey: "pk.dev.demo.abc", baseURL: base, installationId: id)
+        #expect(SharedStore(defaults: suite.defaults).read() == SharedConfig(appKey: "pk.dev.demo.abc", baseURL: base, installationId: id))
     }
 
     @Test func noAppGroupMeansNoStore() {
