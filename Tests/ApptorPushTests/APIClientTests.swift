@@ -49,7 +49,7 @@ final class StubProtocol: URLProtocol {
     func client() -> APIClient {
         let config = APIClient.sessionConfiguration()
         config.protocolClasses = [StubProtocol.self]
-        return APIClient(baseURL: base, appKey: "pk.dev.cerule.abc", configuration: config)
+        return APIClient(baseURL: base, appKey: "pk.dev.demo.abc", configuration: config)
     }
 
     func answer(_ status: Int, retryAfter: String? = nil) async -> APIResult {
@@ -117,7 +117,7 @@ final class StubProtocol: URLProtocol {
         let request = try #require(StubProtocol.lastRequest)
         #expect(request.url?.absoluteString == "https://push.example.invalid/push/v1/devices/\(id)/logout")
         #expect(request.httpMethod == "POST")
-        #expect(request.value(forHTTPHeaderField: "X-Apptor-App-Key") == "pk.dev.cerule.abc")
+        #expect(request.value(forHTTPHeaderField: "X-Apptor-App-Key") == "pk.dev.demo.abc")
         #expect(request.value(forHTTPHeaderField: "X-Apptor-Identity") == "jwt")
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)

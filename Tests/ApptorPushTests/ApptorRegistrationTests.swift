@@ -259,7 +259,7 @@ final class Harness: @unchecked Sendable {
     /// An initialized client with a device token.
     func started(authHandler: (@Sendable (String) async -> String?)? = nil) async -> ApptorClient {
         let client = client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: options(authHandler: authHandler))
+        client.initialize(appKey: "pk.dev.demo.abc", options: options(authHandler: authHandler))
         client.setDeviceToken(Data([0xAB, 0x01]))
         await client.idle()
         return client
@@ -279,7 +279,7 @@ final class Harness: @unchecked Sendable {
         let last = try #require(h.server.registers.last)
         #expect(last.header("X-Apptor-Identity") == "jwt")
         #expect(last.header("Authorization") == nil)
-        #expect(last.header("X-Apptor-App-Key") == "pk.dev.cerule.abc")
+        #expect(last.header("X-Apptor-App-Key") == "pk.dev.demo.abc")
         #expect(last.json["customerId"] as? String == "C1")
         #expect(asked.value == ["C1"])
     }
@@ -350,7 +350,7 @@ final class Harness: @unchecked Sendable {
     @Test func nothingIsSentBeforeThereIsAToken() async throws {
         let h = Harness()
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         client.setCustomer("C1")
         client.setPushConsent(true)
         await client.idle()
@@ -384,7 +384,7 @@ final class Harness: @unchecked Sendable {
     @Test func anAnonymousAnswerWithACustomerSetLogsOneWarning() async throws {
         let h = Harness { req, _ in StubServer.applied(req, identity: "anonymous") }
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         client.setCustomer("C1")
         client.setDeviceToken(Data([0xAB, 0x01]))
         await client.idle()
@@ -407,7 +407,7 @@ final class Harness: @unchecked Sendable {
             return StubServer.applied(req)
         }
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(authHandler: { _ in token.value }))
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options(authHandler: { _ in token.value }))
         client.setCustomer("C1")
         client.setDeviceToken(Data([0xAB, 0x01]))
         await h.server.waitFor(count: 2)
@@ -592,7 +592,7 @@ final class Harness: @unchecked Sendable {
         let backend = SeqBackend(stored: 40)
         let h = Harness { req, _ in backend.respond(req) }
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         // Three writes issued before any answer is handled: all are stale.
         client.setDeviceToken(Data([0xAB, 0x01]))
         client.setPushConsent(true)
@@ -776,7 +776,7 @@ final class Harness: @unchecked Sendable {
         let before = h.server.requests.count
 
         let second = h.client()
-        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await second.idle()
         let sent = Array(h.server.requests.dropFirst(before))
         #expect(sent.map { $0.path == "devices" ? "R" : "L" } == ["L", "R"])
@@ -800,7 +800,7 @@ final class Harness: @unchecked Sendable {
         let before = h.server.requests.count
 
         let second = h.client()
-        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await second.idle()
         let sent = Array(h.server.requests.dropFirst(before))
         #expect(sent.map { $0.path == "devices" ? "R" : "L" } == ["L", "R"])
@@ -855,7 +855,7 @@ final class Harness: @unchecked Sendable {
     @Test func becomingActiveBeforeAnyRegisterSendsNothing() async throws {
         let h = Harness()
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         h.foreground.fireActive()
         await client.idle()
         #expect(h.server.requests.isEmpty)
@@ -886,7 +886,7 @@ final class Harness: @unchecked Sendable {
         let h = Harness { req, _ in req.path == "devices" ? (400, Data()) : StubServer.applied(req) }
         let client = h.client()
         client.logout() // before initialize: would warn
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(logLevel: .none))
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options(logLevel: .none))
         client.setCustomer("")
         client.setDeviceToken(Data([0xAB, 0x01]))
         await client.idle()
@@ -943,13 +943,13 @@ final class Harness: @unchecked Sendable {
 
         h.clock.value = h.clock.value.addingTimeInterval(3600)
         let second = h.client()
-        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await second.idle()
         #expect(h.server.registers.count == 2)
 
         h.clock.value = h.clock.value.addingTimeInterval(24 * 3600)
         let third = h.client()
-        third.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        third.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await third.idle()
         #expect(h.server.registers.count == 3)
         // Token and consent were kept across the restarts.
@@ -997,7 +997,7 @@ final class Harness: @unchecked Sendable {
         h.secure.locked = true
         h.inputs.locked.value = true
         let locked = h.client()
-        locked.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        locked.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         locked.logout()
         await locked.idle()
         #expect(h.server.logouts.isEmpty)
@@ -1008,7 +1008,7 @@ final class Harness: @unchecked Sendable {
         h.secure.locked = false
         h.inputs.locked.value = false
         let second = h.client()
-        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await second.idle()
         #expect(h.server.logouts.count == 1)
         #expect(h.inputs.stored.value.customerId == nil)
@@ -1030,7 +1030,7 @@ final class Harness: @unchecked Sendable {
         h.inputs.locked.value = true
         let saved = h.inputs.stored.value
         let second = h.client()
-        second.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        second.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         second.setDeviceToken(Data([0xEE]))
         await second.idle()
         #expect(h.server.registers.count == sent)
@@ -1099,7 +1099,7 @@ final class Harness: @unchecked Sendable {
         let gateway = StubServer(host: "apptor-apim.azure-api.net")
         let h = Harness()
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options(baseURL: .some(nil)))
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options(baseURL: .some(nil)))
         client.setDeviceToken(Data([0xAB, 0x01]))
         await client.idle()
         #expect(h.server.requests.isEmpty)
@@ -1229,7 +1229,7 @@ final class Harness: @unchecked Sendable {
     @Test func isStableAndMatchesTheRegisterMadeLater() async throws {
         let h = Harness()
         let client = h.client()
-        client.initialize(appKey: "pk.dev.cerule.abc", options: h.options())
+        client.initialize(appKey: "pk.dev.demo.abc", options: h.options())
         await client.idle()
         let beforeToken = try #require(client.installationId)
         client.setDeviceToken(Data([0xAB, 0x01]))

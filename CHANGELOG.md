@@ -5,7 +5,7 @@
 - First release: device registration, customer link, consent, logout.
 - `ApptorPush` for the app; `ApptorPushExtension` for the notification service extension (image attachment, `received` receipt).
 - Tap handling: records `opened` and gives the link to `ApptorOptions.urlHandler`. The SDK never opens a URL itself (no `UIApplication.shared.open`); with no handler, or one returning false, a tap only brings the app to the foreground. Provide `urlHandler` to route links.
-- Distribution: Swift Package Manager (by git tag) and CocoaPods (`ApptorPush/Core`, `ApptorPush/Extension`). `Apptor.sdkVersion` is the version the SDK reports.
+- Distribution: Swift Package Manager (by git tag) and CocoaPods from the same git tag (`ApptorPush/Core`, `ApptorPush/Extension`; not on trunk). `Apptor.sdkVersion` is the version the SDK reports.
 - Example app sources and integration guide in `Example/`.
 - `Apptor.refreshPermission()`, and a permission re-check whenever the app becomes active.
 - The push API address is built in: every `ApptorEnvironment` uses the public gateway `https://apptor-apim.azure-api.net/push/v1`, which picks the environment from the app key's prefix, so `baseURL` is no longer needed (it still overrides the gateway). `ApptorOptions.environment` is kept and has no effect.

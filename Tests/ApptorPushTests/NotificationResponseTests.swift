@@ -15,7 +15,7 @@ import Testing
         let client = ApptorClient(dependencies: deps)
         var options = h.options()
         options.urlHandler = urlHandler
-        client.initialize(appKey: "pk.dev.cerule.abc", options: options)
+        client.initialize(appKey: "pk.dev.demo.abc", options: options)
         await client.idle()
         return client
     }
