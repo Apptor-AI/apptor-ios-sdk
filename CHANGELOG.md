@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-29)
 
 - First release: device registration, customer link, consent, logout.
 - `ApptorPush` for the app; `ApptorPushExtension` for the notification service extension (image attachment, `received` receipt).
