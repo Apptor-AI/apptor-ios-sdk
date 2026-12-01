@@ -223,6 +223,10 @@ struct StoredInputs: Codable, Equatable, Sendable {
     var lastSentAt: Date?
     /// The installation `lastSent` was sent for: a new id must register again.
     var lastSentInstallationId: UUID?
+    /// The server `lastSent` went to: a hash of the app key and base URL,
+    /// never the key itself. Another key or base URL is another environment
+    /// or app, which has never seen this device, so it registers at once.
+    var lastSentTarget: String?
 }
 
 protocol InputsStore: Sendable {

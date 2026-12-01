@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Everything a register carries besides the installation id and `seq`.
@@ -20,4 +21,11 @@ struct RegistrationState: Codable, Equatable, Sendable {
         guard let last else { return true }
         return self != last
     }
+}
+
+/// SHA-256 (hex) of the app key and base URL: stored instead of the key.
+func registrationTarget(appKey: String, baseURL: URL) -> String {
+    SHA256.hash(data: Data("\(appKey)\n\(baseURL.absoluteString)".utf8))
+        .map { String(format: "%02x", $0) }
+        .joined()
 }
