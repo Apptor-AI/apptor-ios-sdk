@@ -958,6 +958,41 @@ final class Harness: @unchecked Sendable {
         #expect(last["pushConsent"] as? Bool == true)
     }
 
+    @Test func initializeWithAnotherAppKeyRegistersAgainAtOnce() async throws {
+        // A build moved from one environment's key to another's: that
+        // environment has never seen this phone, so waiting 24 h loses it.
+        let h = Harness()
+        _ = await h.started()
+        #expect(h.server.registers.count == 1)
+
+        let second = h.client()
+        second.initialize(appKey: "pk.staging.demo.xyz", options: h.options())
+        await second.idle()
+        #expect(h.server.registers.count == 2)
+        let last = try #require(h.server.registers.last)
+        #expect(last.header("X-Apptor-App-Key") == "pk.staging.demo.xyz")
+        #expect(last.json["token"] as? String == "ab01")
+
+        let third = h.client()
+        third.initialize(appKey: "pk.staging.demo.xyz", options: h.options())
+        await third.idle()
+        #expect(h.server.registers.count == 2)
+    }
+
+    @Test func initializeWithAnotherBaseURLRegistersAgainAtOnce() async throws {
+        let h = Harness()
+        _ = await h.started()
+        #expect(h.server.registers.count == 1)
+
+        let second = h.client()
+        second.initialize(
+            appKey: "pk.dev.demo.abc",
+            options: h.options(baseURL: h.server.baseURL.appendingPathComponent("proxy"))
+        )
+        await second.idle()
+        #expect(h.server.requests.filter { $0.path == "proxy/devices" }.count == 1)
+    }
+
     // MARK: Logout through a locked keychain
 
     @Test func aLogoutWhileTheKeychainIsLockedIsSentOnTheNextForeground() async throws {

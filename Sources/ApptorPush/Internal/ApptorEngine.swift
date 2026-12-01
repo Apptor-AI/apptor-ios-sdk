@@ -534,7 +534,9 @@ actor ApptorEngine {
             log.error("the installation id is unavailable (\(error.localizedDescription)); the register is postponed")
             return
         }
-        let changed = inputs.lastSentInstallationId != id || state.differsFrom(inputs.lastSent)
+        let changed = inputs.lastSentInstallationId != id
+            || inputs.lastSentTarget != registrationTarget(appKey: r.appKey, baseURL: r.baseURL)
+            || state.differsFrom(inputs.lastSent)
         let due: Bool = {
             guard periodic else { return false }
             guard let last = inputs.lastSentAt else { return true }
@@ -562,6 +564,7 @@ actor ApptorEngine {
         inputs.lastSent = state
         inputs.lastSentAt = deps.clock()
         inputs.lastSentInstallationId = id
+        inputs.lastSentTarget = registrationTarget(appKey: r.appKey, baseURL: r.baseURL)
         deps.inputs.save(inputs)
         writeSharedConfig(r)
     }
