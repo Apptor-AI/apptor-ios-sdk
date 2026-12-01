@@ -1,19 +1,19 @@
 # Apptor Push for iOS
 
-Swift Package that registers an iOS app's devices with Apptor push notifications and reports receipts and taps, with a companion `ApptorPushExtension` library for the app's notification service extension; iOS 15+, Swift Package Manager or CocoaPods, no third-party dependencies, MIT licensed, and currently pre-release 0.1.0, so its API may still change.
+Swift Package that registers an iOS app's devices with Apptor push notifications and reports receipts and taps, with a companion `ApptorPushExtension` library for the app's notification service extension; iOS 15+, Swift Package Manager or CocoaPods, no third-party dependencies, MIT licensed, and currently pre-release 0.1.1, so its API may still change.
 
 
 ## Install
 
 ### Swift Package Manager
 
-Xcode: File > Add Package Dependencies, enter `https://github.com/Apptor-AI/apptor-ios-sdk`, and choose "Up to Next Major Version" from 0.1.0. Then link **`ApptorPush` to the app target** and **`ApptorPushExtension` to the notification service extension target** (never `ApptorPush` to the extension: it uses `UIApplication.shared`, which extensions cannot).
+Xcode: File > Add Package Dependencies, enter `https://github.com/Apptor-AI/apptor-ios-sdk`, and choose "Up to Next Major Version" from 0.1.1. Then link **`ApptorPush` to the app target** and **`ApptorPushExtension` to the notification service extension target** (never `ApptorPush` to the extension: it uses `UIApplication.shared`, which extensions cannot).
 
 In a `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/Apptor-AI/apptor-ios-sdk", from: "0.1.0"),
+    .package(url: "https://github.com/Apptor-AI/apptor-ios-sdk", from: "0.1.1"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [.product(name: "ApptorPush", package: "apptor-ios-sdk")]),
@@ -29,11 +29,11 @@ The pod is not on CocoaPods trunk (trunk is read-only from 2 December 2026); ins
 
 ```ruby
 target 'MyApp' do
-  pod 'ApptorPush/Core', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.0'
+  pod 'ApptorPush/Core', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.1'
 end
 
 target 'MyNotificationService' do
-  pod 'ApptorPush/Extension', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.0'
+  pod 'ApptorPush/Extension', :git => 'https://github.com/Apptor-AI/apptor-ios-sdk.git', :tag => 'v0.1.1'
 end
 ```
 
